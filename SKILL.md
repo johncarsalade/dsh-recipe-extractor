@@ -44,7 +44,8 @@ Merge every evidence channel into ONE canonical recipe:
 
 - **Title** — from the post/page title; keep the original language.
 - **Ingredients** — one per line, `quantity unit ingredient`, original units preserved (g, ml, 勺…). Merge duplicate entries; keep ambiguity notes when channels disagree. When the recipe has natural sections (dressing, marinade, garnish…), group them under header lines that end with `:` (e.g. `酱汁:`), with the following lines belonging to that section; add sensible groupings even when the source has none, but only when they genuinely help. Keep headers short and flat (no nesting).
-- **Steps** — one action per line, written as plain sentences WITHOUT numbers (the YAML tool renumbers them `1. 2. 3.`). Prefer the most detailed channel; fill gaps from the others.
+- **Steps** — one action per line, written as plain sentences WITHOUT numbers (the YAML tool renumbers them `1. 2. 3.` and restarts the numbering at 1 in each section). Prefer the most detailed channel; fill gaps from the others.
+- **Step sections** — organize the steps into sections when the recipe has natural phases (marinade, sauce, assembly…). Analyze whatever sections the source provides: keep the ones that make sense, and merge, split, rename, or drop the ones that don't; add sections when they genuinely help, but only then. Write each section header on its own line as `# Header name` — no number, no colon, single level only. A blank line separates sections, but there is no blank line before a header that is the very first line of the directions.
 - **Notes** — one note per line, without bullets or numbers (the tool turns multiple notes into a numbered list and leaves a single note plain). Tips, substitutes, storage advice from the description, SRT, or OCR text.
 - **Servings, prep/cook time** — infer from text when stated. Never set difficulty, rating, nutritionalInfo, or categories, and do not move that data into other fields (title, notes): the YAML tool deliberately omits these four.
 - **source / source_url** — the note or page URL, and `source: 小红书` (or the site name) for Xiaohongshu.
@@ -73,7 +74,7 @@ Call `recipe_write_paprika_yaml` with `recipeJson` being a JSON string of the ca
 }
 ```
 
-The tool enforces the standard format and writes `<workspace>/recipes/<name>.yaml`: fixed field order, steps renumbered `1. 2. 3.`, ingredient headers ending in `:` with a blank line before each section, notes as a numbered list (plain when single), and no difficulty, rating, nutritional_info, or categories fields. It never overwrites — a repeat save gets a `-2` suffix — and it returns the canonicalized recipe it wrote. Report the saved path and show a short recipe summary in chat. The user imports it in Paprika via **File → Import…**.
+The tool enforces the standard format and writes `<workspace>/recipes/<name>.yaml`: fixed field order, steps renumbered `1. 2. 3.` restarting at 1 in each section, step sections headed by `# Header` lines separated by a blank line, ingredient headers ending in `:` with a blank line before each section, notes as a numbered list (plain when single), and no difficulty, rating, nutritional_info, or categories fields. It never overwrites — a repeat save gets a `-2` suffix — and it returns the canonicalized recipe it wrote. Report the saved path and show a short recipe summary in chat. The user imports it in Paprika via **File → Import…**.
 
 ## Failure handling
 

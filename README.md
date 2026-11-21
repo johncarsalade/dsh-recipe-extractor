@@ -49,7 +49,7 @@ Create a dedicated Apify token (you can scope it to the RedNote scraper actor) a
 `recipe_write_paprika_yaml` normalizes every recipe to one consistent shape:
 
 - Fixed field order: `name → servings → source → source_url → prep_time → cook_time → notes → ingredients → directions`.
-- Steps are stripped of any existing numbering and renumbered `1. 2. 3.`.
+- Steps are stripped of any existing numbering and renumbered `1. 2. 3.`, restarting at 1 in each section; sections are headed by `# Header` lines separated by a blank line (no blank line before a header that starts the directions).
 - Ingredient group headers must end with `:` (no space before or after it) and each section is separated by a blank line.
 - Notes become a numbered list when there are several; a single note stays plain.
 - Full-width digits are converted to ASCII and whitespace is collapsed; units are never converted and text is never translated.

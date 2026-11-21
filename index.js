@@ -129,14 +129,48 @@ function normalizeIngredients(value) {
   return withGaps
 }
 
-/** Steps: existing numbering stripped, renumbered 1. 2. 3. with whitespace collapsed. */
+/** A directions section header: first non-space char is '#', tolerating numbering noise in front of it. */
+function isStepHeaderLine(line) {
+  return /^\s*(?:\d+\s*[.、．:：)）\-–]\s*)?#/.test(line)
+}
+
+/** Normalize a section header to exactly "# Label": strip numbering, collapse spaces, drop any trailing colon. */
+function normalizeStepHeader(line) {
+  const label = collapseSpace(line
+    .replace(/^\s*(?:\d+\s*[.、．:：)）\-–]\s*)?#\s*/, '')
+    .replace(/[：:]+$/, ''))
+  return '# ' + label
+}
+
+/**
+ * Steps: existing numbering stripped, renumbered 1. 2. 3., restarting at 1 in each section.
+ * A line whose first non-space character is '#' is a section header (`# Header`, no number, no colon).
+ * A blank line separates sections, but never precedes a header that is the first line of the directions.
+ */
 function normalizeDirections(value) {
-  const out = []
+  const items = []
   for (const raw of asLines(value)) {
+    if (isStepHeaderLine(raw)) {
+      const header = normalizeStepHeader(raw)
+      if (header !== '#') items.push({ kind: 'header', text: header })
+      continue
+    }
     const line = collapseSpace(stripLeadingNumber(toAsciiDigits(raw)))
-    if (line) out.push(line)
+    if (line) items.push({ kind: 'step', text: line })
   }
-  return out.map((line, i) => `${i + 1}. ${line}`)
+  const lines = []
+  let counter = 0
+  for (const item of items) {
+    if (item.kind === 'header') {
+      if (lines.length > 0) lines.push('')
+      lines.push(item.text)
+      counter = 0
+    } else {
+      counter += 1
+      lines.push(`${counter}. ${item.text}`)
+    }
+  }
+  return lines
 }
 
 /** Notes: existing bullets/numbering stripped; numbered list when multiple, plain when single. */
