@@ -49,7 +49,11 @@ Merge every evidence channel into ONE canonical recipe.
 - The only transformations permitted are formatting and unit display: ASCII digits, spacing, and the °F/°C dual display with fan-forced conversions described below.
 - When sources conflict, choose the most reliable channel and mention the alternative in notes — never synthesize a third value.
 
-- **Title** — from the post/page title; keep the original language.
+- **Title** — from the post/page title. For non-English names, format it as `Original name (English name)`:
+  - First look in the evidence for a provided English title (bilingual title cards, English captions, the page's own English title). If it is a clean dish name, use it verbatim — **no web search**.
+  - Only when no English title is provided, or the provided one is a full sentence or clunky phrase, use `web_search` to find the most likely established English name of the dish, preferring the commonly used name over a word-for-word translation.
+  - If no credible candidate turns up, keep the original name alone — never invent an English name.
+  - English names stay unchanged.
 - **Ingredients** — one per line, `quantity unit ingredient`, original units preserved (g, ml, 勺…). Merge duplicate entries; keep ambiguity notes when channels disagree. When the recipe has natural sections (dressing, marinade, garnish…), group them under header lines that end with `:` (e.g. `酱汁:`), with the following lines belonging to that section; add sensible groupings even when the source has none, but only when they genuinely help. Keep headers short and flat (no nesting).
 - **Steps** — one action per line, written as plain sentences WITHOUT numbers (the YAML tool renumbers them `1. 2. 3.` and restarts the numbering at 1 in each section). Prefer the most detailed channel; fill gaps from the others.
 - **Step sections** — organize the steps into sections when the recipe has natural phases (marinade, sauce, assembly…). Analyze whatever sections the source provides: keep the ones that make sense, and merge, split, rename, or drop the ones that don't; add sections when they genuinely help, but only then. Write each section header on its own line as `# Header name` — no number, no colon, single level only. A blank line separates sections, but there is no blank line before a header that is the very first line of the directions.

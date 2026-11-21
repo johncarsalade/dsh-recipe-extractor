@@ -54,6 +54,7 @@ Create a dedicated Apify token (you can scope it to the RedNote scraper actor) a
 - Notes become a numbered list when there are several; a single note stays plain.
 - Full-width digits are converted to ASCII and whitespace is collapsed; units are never converted and text is never translated.
 - Temperatures in directions and notes are always written in both `°F` and `°C` (converted and rounded to the nearest 5), with the fan-forced/convection equivalent appended in parentheses when the recipe mentions one; gas marks are left as written.
+- Non-English recipe names are written `Original (English)`: the English name comes from the source when provided, else from a web search for the established dish name; when no credible candidate exists the original name stays alone.
 - Existing filenames are never overwritten: a repeat save becomes `<name>-2.yaml`, `<name>-3.yaml`, and so on.
 - The tool returns the canonicalized recipe JSON it actually wrote, so what you review is what was saved.
 
