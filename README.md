@@ -48,11 +48,10 @@ Create a dedicated Apify token (you can scope it to the RedNote scraper actor) a
 
 `recipe_write_paprika_yaml` normalizes every recipe to one consistent shape:
 
-- Fixed field order: `name → servings → source → source_url → prep_time → cook_time → categories → notes → ingredients → directions`.
+- Fixed field order: `name → servings → source → source_url → prep_time → cook_time → notes → ingredients → directions`.
 - Steps are stripped of any existing numbering and renumbered `1. 2. 3.`.
 - Ingredient group headers must end with `:` (no space before or after it) and each section is separated by a blank line.
 - Notes become a numbered list when there are several; a single note stays plain.
-- Categories are trimmed, deduped (case-insensitively), and capped at `maxCategories`.
 - Full-width digits are converted to ASCII and whitespace is collapsed; units are never converted and text is never translated.
 - Existing filenames are never overwritten: a repeat save becomes `<name>-2.yaml`, `<name>-3.yaml`, and so on.
 - The tool returns the canonicalized recipe JSON it actually wrote, so what you review is what was saved.
@@ -75,7 +74,6 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
     maxSheets: 3
     maxOcrFrames: 12
     maxAudioSeconds: 600         # cost guardrail for ASR
-    maxCategories: 4             # cap on categories per recipe
     ffmpegPath: ffmpeg
     ffprobePath: ffprobe
     frameScale: 1280             # full-res frame width for stage-2 OCR

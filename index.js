@@ -39,7 +39,6 @@ const DEFAULTS = {
   ffprobePath: 'ffprobe',
   frameScale: 1280,
   sheetScale: 480,
-  maxCategories: 4,
 }
 
 function configOf(raw = {}) {
@@ -150,23 +149,6 @@ function normalizeNotes(value) {
   }
   if (cleaned.length <= 1) return cleaned
   return cleaned.map((line, i) => `${i + 1}. ${line}`)
-}
-
-/** Categories: trimmed, empty dropped, case-insensitive duplicates removed, capped at maxCategories. */
-function normalizeCategories(value, cap) {
-  if (!Array.isArray(value)) return []
-  const out = []
-  const seen = new Set()
-  for (const raw of value) {
-    const category = collapseSpace(String(raw))
-    if (!category) continue
-    const key = category.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(category)
-    if (out.length >= cap) break
-  }
-  return out
 }
 
 function parseJsonLoose(text) {
@@ -667,8 +649,8 @@ export function apply(ctx, rawConfig = {}) {
       'Write a canonical recipe as a Paprika-importable YAML file (UTF-8) with a fixed, consistent format. '
       + 'Required fields: name, ingredients, directions. The tool normalizes everything: steps are renumbered 1. 2. 3., '
       + 'ingredient group headers must end with ":" and sections are separated by a blank line, notes become a numbered '
-      + 'list (plain when there is only one note), categories are deduped and capped, and the difficulty, rating, and '
-      + 'nutritional_info fields are always omitted. '
+      + 'list (plain when there is only one note), and the difficulty, rating, nutritional_info, and categories fields '
+      + 'are always omitted. '
       + 'Saves to the workspace recipes folder by default; an existing filename gets a -2, -3… suffix instead of being overwritten. '
       + 'Returns the canonicalized recipe it actually wrote.',
     parameters: {
@@ -677,8 +659,8 @@ export function apply(ctx, rawConfig = {}) {
         required: true,
         description:
           'JSON string of the recipe: {"name": "...", "ingredients": ["..."], "directions": ["..."], '
-          + 'optional: servings, source, sourceUrl, prepTime, cookTime, categories: ["..."], notes (string or array of lines). '
-          + 'difficulty, rating, and nutritionalInfo are accepted but never written.',
+          + 'optional: servings, source, sourceUrl, prepTime, cookTime, notes (string or array of lines). '
+          + 'difficulty, rating, nutritionalInfo, and categories are accepted but never written.',
       },
       outputDir: { type: 'string', description: 'Optional output directory; defaults to the workspace recipes folder.' },
       filename: { type: 'string', description: 'Optional filename without extension; defaults to the sanitized recipe name.' },
@@ -723,12 +705,10 @@ export function apply(ctx, rawConfig = {}) {
       if (scalar('sourceUrl')) canonical.sourceUrl = scalar('sourceUrl')
       if (scalar('prepTime')) canonical.prepTime = scalar('prepTime')
       if (scalar('cookTime')) canonical.cookTime = scalar('cookTime')
-      const categories = normalizeCategories(recipe.categories, Number(cfg.maxCategories) || 4)
-      if (categories.length > 0) canonical.categories = categories
       const notes = normalizeNotes(recipe.notes)
       if (notes.length > 0) canonical.notes = notes
 
-      // Fixed field order; difficulty, rating, and nutritionalInfo are deliberately never written.
+      // Fixed field order; difficulty, rating, nutritionalInfo, and categories are deliberately never written.
       const out = []
       out.push(`name: ${yamlScalar(canonical.name)}`)
       if (canonical.servings) out.push(`servings: ${yamlScalar(canonical.servings)}`)
@@ -736,7 +716,6 @@ export function apply(ctx, rawConfig = {}) {
       if (canonical.sourceUrl) out.push(`source_url: ${yamlScalar(canonical.sourceUrl)}`)
       if (canonical.prepTime) out.push(`prep_time: ${yamlScalar(canonical.prepTime)}`)
       if (canonical.cookTime) out.push(`cook_time: ${yamlScalar(canonical.cookTime)}`)
-      if (canonical.categories) out.push(`categories: [${canonical.categories.map((c) => yamlScalar(c)).join(', ')}]`)
       if (canonical.notes) out.push(`notes: ${yamlBlock(canonical.notes.join('\n'))}`)
       out.push(`ingredients: ${yamlBlock(canonical.ingredients.join('\n'))}`)
       out.push(`directions: ${yamlBlock(canonical.directions.join('\n'))}`)
