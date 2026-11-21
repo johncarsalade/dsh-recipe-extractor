@@ -51,6 +51,16 @@ Merge every evidence channel into ONE canonical recipe:
 - Resolve inconsistencies: when ASR/OCR/SRT disagree on a quantity, pick the most reliable channel and mention the alternative in notes. Never invent quantities.
 - Do not translate, and do not convert units. Use ASCII digits and consistent spacing.
 
+## Temperature normalization
+
+Apply to every temperature mentioned in the directions and notes:
+
+- **Dual units, always.** Write every numeric temperature as `°F/°C` with both values, converting the missing unit and replacing the original mention inline: `425°F` → `425°F/220°C`, `350°F` → `350°F/175°C`. Convert with F = C × 9/5 + 32 and C = (F − 32) × 5/9, then round both values to the nearest 5. This covers oven, stovetop, oil, water, and resting temperatures — any temperature in the text.
+- **Fan-forced / convection (oven temperatures only).** When the recipe mentions a fan-forced (convection) temperature, or gives an instruction such as "reduce by 20 degrees for fan-forced", append the fan value in parentheses, also in both units: `425°F/220°C (390°F/200°C fan-forced)`. Compute the reduction in the unit the recipe states (a °C recipe reduces by °C, a °F recipe by °F), then convert and round the result. If the recipe says nothing about fan/convection, add no fan value.
+- **Label in the recipe's language.** Use the term natural to the recipe's dialect: Australian English "fan-forced", US English "convection", French "chaleur tournante", Chinese "热风循环", and so on.
+- **Gas marks** are left exactly as written — do not convert them.
+- Never invent temperatures, and never apply conversions to non-temperature numbers (quantities, timers).
+
 ## Save the YAML
 
 Call `recipe_write_paprika_yaml` with `recipeJson` being a JSON string of the canonical recipe:
