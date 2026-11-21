@@ -24,7 +24,7 @@ Use the Apify MCP tools (`mcp__rednote__*`).
      3. In parallel:
         - **ASR subagent** — spawn a subagent that calls `recipe_extract_audio` then `recipe_asr_transcribe` (language hint `zh` for RedNote audio). **Skip the ASR entirely when a usable SRT is present** (use the SRT instead).
         - **OCR subagent** — spawn a subagent that calls `recipe_extract_frames` then `recipe_ocr_frames` (hint: burned-in subtitles and on-screen recipe text).
-        - Give each subagent a short prompt: which tool calls to make, and to return only a compact structured summary of the extracted text (not full logs).
+        - Give each subagent a short prompt: which tool calls to make, and to return only a compact structured summary of the extracted text (transcribe verbatim — never infer or invent missing content).
 4. **Never translate.** RedNote content stays in Chinese.
 
 ### 2. Recipe web page (non-RedNote)
@@ -40,7 +40,14 @@ Use the Apify MCP tools (`mcp__rednote__*`).
 
 ## Reconciliation (you, the main agent)
 
-Merge every evidence channel into ONE canonical recipe:
+Merge every evidence channel into ONE canonical recipe.
+
+**Ground-truth rule — never invent.** Everything written into the recipe must come from the collected evidence (title, description, SRT, ASR transcript, OCR text, page text). No guessed ingredients, quantities, steps, techniques, temperatures, times, servings, or notes; no "standard" additions; no plausible fill-ins:
+
+- A value that is missing stays missing — omit the field rather than estimating it.
+- Reorganizing and rewording are allowed (numbering, sections, headers, grouping, deduplication, formatting, and rephrasing sentences for clarity — e.g. turning rambling video speech into a clean step) — but adding or changing factual content is not. The facts — ingredients, quantities, techniques, temperatures, times — must remain exactly what the source says. Section and group headers may be added, merged, split, or renamed, but they must describe what the source says, not add facts.
+- The only transformations permitted are formatting and unit display: ASCII digits, spacing, and the °F/°C dual display with fan-forced conversions described below.
+- When sources conflict, choose the most reliable channel and mention the alternative in notes — never synthesize a third value.
 
 - **Title** — from the post/page title; keep the original language.
 - **Ingredients** — one per line, `quantity unit ingredient`, original units preserved (g, ml, 勺…). Merge duplicate entries; keep ambiguity notes when channels disagree. When the recipe has natural sections (dressing, marinade, garnish…), group them under header lines that end with `:` (e.g. `酱汁:`), with the following lines belonging to that section; add sensible groupings even when the source has none, but only when they genuinely help. Keep headers short and flat (no nesting).
@@ -49,7 +56,7 @@ Merge every evidence channel into ONE canonical recipe:
 - **Notes** — one note per line, without bullets or numbers (the tool turns multiple notes into a numbered list and leaves a single note plain). Tips, substitutes, storage advice from the description, SRT, or OCR text.
 - **Servings, prep/cook time** — infer from text when stated. Never set difficulty, rating, nutritionalInfo, or categories, and do not move that data into other fields (title, notes): the YAML tool deliberately omits these four.
 - **source / source_url** — the note or page URL, and `source: 小红书` (or the site name) for Xiaohongshu.
-- Resolve inconsistencies: when ASR/OCR/SRT disagree on a quantity, pick the most reliable channel and mention the alternative in notes. Never invent quantities.
+- Resolve inconsistencies: when ASR/OCR/SRT disagree on a quantity, pick the most reliable channel and mention the alternative in notes.
 - Do not translate, and do not convert units. Use ASCII digits and consistent spacing.
 
 ## Temperature normalization
