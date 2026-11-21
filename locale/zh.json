@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "食谱提取器",
+    "description": "从小红书链接、食谱网页和粘贴文本中提取食谱。使用 OpenRouter 语音识别与 OCR 处理视频，由主智能体整合结果，并在工作区的 recipes 文件夹中保存可导入 Paprika 的 YAML 文件。"
+  }
+}

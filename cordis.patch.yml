@@ -1,0 +1,16 @@
+- insert:
+    - id: recipe-extractor
+      name: '@local/dsh-recipe-extractor'
+      config: {}
+    - id: rednote-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      inject: [credentials]
+      config:
+        serverName: rednote
+        transport: streamable-http
+        url: 'https://mcp.apify.com?tools=actors,zen-studio/rednote-note-detail-scraper&telemetry-enabled=false'
+        expandTemplates: true
+        headers:
+          Authorization: 'Bearer ${credential:RECIPE_EXTRACTOR_APIFY_TOKEN}'
+        toolCallTimeoutMs: 300000
+        failOnStartupError: false

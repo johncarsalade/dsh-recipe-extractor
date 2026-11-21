@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Extracteur de recettes",
+    "description": "Extrait des recettes depuis Xiaohongshu (RedNote), des pages web et du texte collé. Transcrit et analyse les vidéos (ASR et OCR via OpenRouter), réconcilie le résultat avec l'agent principal et enregistre des fichiers YAML importables dans Paprika, dans le dossier recipes de l'espace de travail."
+  }
+}

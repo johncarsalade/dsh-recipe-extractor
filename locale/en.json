@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Recipe extractor",
+    "description": "Extracts recipes from Xiaohongshu (RedNote) links, recipe web pages, and pasted text. Downloads and transcribes videos with OpenRouter ASR and OCR, reconciles the result with the main agent, and saves Paprika-importable YAML files into the workspace's recipes folder."
+  }
+}
