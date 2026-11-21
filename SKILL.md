@@ -43,13 +43,13 @@ Use the Apify MCP tools (`mcp__rednote__*`).
 Merge every evidence channel into ONE canonical recipe:
 
 - **Title** — from the post/page title; keep the original language.
-- **Ingredients** — one per line, `quantity unit ingredient`, original units preserved (g, ml, 勺…). Merge duplicate entries; keep ambiguity notes when channels disagree.
-- **Steps** — ordered, numbered, one action per line. Prefer the most detailed channel; fill gaps from the others.
-- **Notes** — tips, substitutes, storage advice from the description, SRT, or OCR text.
-- **Servings, prep/cook time, difficulty, categories** — infer from text when stated; categories 2–4 in the source language.
+- **Ingredients** — one per line, `quantity unit ingredient`, original units preserved (g, ml, 勺…). Merge duplicate entries; keep ambiguity notes when channels disagree. When the recipe has natural sections (dressing, marinade, garnish…), group them under header lines that end with `:` (e.g. `酱汁:`), with the following lines belonging to that section; add sensible groupings even when the source has none, but only when they genuinely help. Keep headers short and flat (no nesting).
+- **Steps** — one action per line, written as plain sentences WITHOUT numbers (the YAML tool renumbers them `1. 2. 3.`). Prefer the most detailed channel; fill gaps from the others.
+- **Notes** — one note per line, without bullets or numbers (the tool turns multiple notes into a numbered list and leaves a single note plain). Tips, substitutes, storage advice from the description, SRT, or OCR text.
+- **Servings, prep/cook time, categories** — infer from text when stated; categories 2–4 in the source language. Never set difficulty, rating, or nutritionalInfo, and do not move that data into other fields (title, notes, categories): the YAML tool deliberately omits these three.
 - **source / source_url** — the note or page URL, and `source: 小红书` (or the site name) for Xiaohongshu.
 - Resolve inconsistencies: when ASR/OCR/SRT disagree on a quantity, pick the most reliable channel and mention the alternative in notes. Never invent quantities.
-- Do not translate, and do not convert units.
+- Do not translate, and do not convert units. Use ASCII digits and consistent spacing.
 
 ## Save the YAML
 
@@ -59,11 +59,11 @@ Call `recipe_write_paprika_yaml` with `recipeJson` being a JSON string of the ca
 {
   "name": "…", "ingredients": ["…", "…"], "directions": ["…", "…"],
   "servings": "…", "source": "…", "sourceUrl": "…", "prepTime": "…", "cookTime": "…",
-  "difficulty": "…", "categories": ["…"], "notes": "…"
+  "categories": ["…"], "notes": "…"
 }
 ```
 
-The tool writes `<workspace>/recipes/<name>.yaml` (UTF-8, Paprika format: `name`, `ingredients`, `directions` required; block scalars for multi-line fields). Report the saved path and show a short recipe summary in chat. The user imports it in Paprika via **File → Import…**.
+The tool enforces the standard format and writes `<workspace>/recipes/<name>.yaml`: fixed field order, steps renumbered `1. 2. 3.`, ingredient headers ending in `:` with a blank line before each section, notes as a numbered list (plain when single), categories deduped and capped, and no difficulty, rating, or nutritional_info fields. It never overwrites — a repeat save gets a `-2` suffix — and it returns the canonicalized recipe it wrote. Report the saved path and show a short recipe summary in chat. The user imports it in Paprika via **File → Import…**.
 
 ## Failure handling
 

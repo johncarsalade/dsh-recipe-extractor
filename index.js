@@ -39,6 +39,7 @@ const DEFAULTS = {
   ffprobePath: 'ffprobe',
   frameScale: 1280,
   sheetScale: 480,
+  maxCategories: 4,
 }
 
 function configOf(raw = {}) {
@@ -55,10 +56,10 @@ function yamlScalar(value) {
   return JSON.stringify(String(value))
 }
 
-/** Render a multi-line value as a YAML literal block scalar. */
+/** Render a multi-line value as a YAML literal block scalar; empty lines stay truly empty. */
 function yamlBlock(value) {
   const lines = String(value).replace(/\r\n/g, '\n').split('\n')
-  return '|\n' + lines.map((line) => '  ' + line).join('\n')
+  return '|\n' + lines.map((line) => (line === '' ? '' : '  ' + line)).join('\n')
 }
 
 function sanitizeFilename(input) {
@@ -75,6 +76,97 @@ function asLines(value) {
   if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter((v) => v.length > 0)
   if (typeof value === 'string') return value.replace(/\r\n/g, '\n').split('\n').map((v) => v.trim()).filter((v) => v.length > 0)
   throw new Error('expected an array of strings or a string')
+}
+
+// ---- canonical recipe normalization --------------------------------------
+
+const FULLWIDTH_DIGITS = { '０': '0', '１': '1', '２': '2', '３': '3', '４': '4', '５': '5', '６': '6', '７': '7', '８': '8', '９': '9' }
+
+function toAsciiDigits(text) {
+  return String(text).replace(/[０-９]/g, (d) => FULLWIDTH_DIGITS[d])
+}
+
+function collapseSpace(text) {
+  return String(text).replace(/\s+/g, ' ').trim()
+}
+
+/** A group header is a short line ending in ':' (ASCII or full-width), with no colon inside the label. */
+function isHeaderLine(line) {
+  return /^[^:：]{1,48}[：:]$/.test(line)
+}
+
+function normalizeHeader(line) {
+  return collapseSpace(line.replace(/[：:]+$/, '')) + ':'
+}
+
+function stripLeadingNumber(line) {
+  const hadKeycap = /[\uFE0F\u20E3]/.test(line)
+  let out = line.replace(/[\uFE0F\u20E3]/g, '')
+  if (hadKeycap) out = out.replace(/^\s*\d+\s*/, '')
+  return out
+    .replace(/^\s*(?:step\s*\d+\s*[.:\-–]\s*|\d+\s*[.、．:：)）\-–]\s*)/i, '')
+    .replace(/^\s*[①-⑳❶-❿]\s*/, '')
+}
+
+/** Ingredients: one per line, headers end with ':', sections separated by a blank line, exact duplicates removed. */
+function normalizeIngredients(value) {
+  const lines = asLines(value)
+  const out = []
+  const seen = new Set()
+  for (const raw of lines) {
+    let line = collapseSpace(toAsciiDigits(raw))
+    if (!line) continue
+    if (isHeaderLine(line)) line = normalizeHeader(line)
+    const key = line.toLowerCase()
+    if (!isHeaderLine(line) && seen.has(key)) continue
+    seen.add(key)
+    out.push(line)
+  }
+  const withGaps = []
+  for (let i = 0; i < out.length; i += 1) {
+    if (i > 0 && isHeaderLine(out[i])) withGaps.push('')
+    withGaps.push(out[i])
+  }
+  return withGaps
+}
+
+/** Steps: existing numbering stripped, renumbered 1. 2. 3. with whitespace collapsed. */
+function normalizeDirections(value) {
+  const out = []
+  for (const raw of asLines(value)) {
+    const line = collapseSpace(stripLeadingNumber(toAsciiDigits(raw)))
+    if (line) out.push(line)
+  }
+  return out.map((line, i) => `${i + 1}. ${line}`)
+}
+
+/** Notes: existing bullets/numbering stripped; numbered list when multiple, plain when single. */
+function normalizeNotes(value) {
+  if (value === undefined || value === null || value === '') return []
+  const cleaned = []
+  for (const raw of asLines(value)) {
+    const line = collapseSpace(toAsciiDigits(raw)).replace(/^\s*(?:[-•*]\s+|\d+\s*[.、．:：)）]\s*)/, '')
+    if (line) cleaned.push(line)
+  }
+  if (cleaned.length <= 1) return cleaned
+  return cleaned.map((line, i) => `${i + 1}. ${line}`)
+}
+
+/** Categories: trimmed, empty dropped, case-insensitive duplicates removed, capped at maxCategories. */
+function normalizeCategories(value, cap) {
+  if (!Array.isArray(value)) return []
+  const out = []
+  const seen = new Set()
+  for (const raw of value) {
+    const category = collapseSpace(String(raw))
+    if (!category) continue
+    const key = category.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(category)
+    if (out.length >= cap) break
+  }
+  return out
 }
 
 function parseJsonLoose(text) {
@@ -572,15 +664,21 @@ export function apply(ctx, rawConfig = {}) {
   tools.push({
     name: 'recipe_write_paprika_yaml',
     description:
-      'Write a canonical recipe as a Paprika-importable YAML file (UTF-8). '
-      + 'Required fields: name, ingredients, directions. Saves to the workspace recipes folder by default.',
+      'Write a canonical recipe as a Paprika-importable YAML file (UTF-8) with a fixed, consistent format. '
+      + 'Required fields: name, ingredients, directions. The tool normalizes everything: steps are renumbered 1. 2. 3., '
+      + 'ingredient group headers must end with ":" and sections are separated by a blank line, notes become a numbered '
+      + 'list (plain when there is only one note), categories are deduped and capped, and the difficulty, rating, and '
+      + 'nutritional_info fields are always omitted. '
+      + 'Saves to the workspace recipes folder by default; an existing filename gets a -2, -3… suffix instead of being overwritten. '
+      + 'Returns the canonicalized recipe it actually wrote.',
     parameters: {
       recipeJson: {
         type: 'string',
         required: true,
         description:
           'JSON string of the recipe: {"name": "...", "ingredients": ["..."], "directions": ["..."], '
-          + 'optional: servings, source, sourceUrl, prepTime, cookTime, difficulty, rating, categories: ["..."], notes}.',
+          + 'optional: servings, source, sourceUrl, prepTime, cookTime, categories: ["..."], notes (string or array of lines). '
+          + 'difficulty, rating, and nutritionalInfo are accepted but never written.',
       },
       outputDir: { type: 'string', description: 'Optional output directory; defaults to the workspace recipes folder.' },
       filename: { type: 'string', description: 'Optional filename without extension; defaults to the sanitized recipe name.' },
@@ -590,7 +688,8 @@ export function apply(ctx, rawConfig = {}) {
         path: 'string',
         name: 'string',
         content: 'string',
-      }, ['path', 'name', 'content']),
+        recipe: { type: 'object' },
+      }, ['path', 'name', 'content', 'recipe']),
       render: (_args, value) => textBlock(`saved ${value.path}\n\n${value.content}`),
     },
     timeoutMs: 30000,
@@ -602,38 +701,57 @@ export function apply(ctx, rawConfig = {}) {
         throw new Error(`recipeJson is not valid JSON: ${error.message}`)
       }
       if (typeof recipe !== 'object' || recipe === null || Array.isArray(recipe)) throw new Error('recipeJson must be a JSON object')
-      const name = typeof recipe.name === 'string' ? recipe.name.trim() : ''
+
+      const name = collapseSpace(recipe.name ?? '')
       if (!name) throw new Error('recipe.name is required')
-      const ingredients = asLines(recipe.ingredients)
-      const directions = asLines(recipe.directions)
-      if (ingredients.length === 0) throw new Error('recipe.ingredients is required')
+      const ingredients = normalizeIngredients(recipe.ingredients)
+      const directions = normalizeDirections(recipe.directions)
+      if (ingredients.filter((l) => l !== '').length === 0) throw new Error('recipe.ingredients is required')
       if (directions.length === 0) throw new Error('recipe.directions is required')
 
-      const out = []
-      out.push(`name: ${yamlScalar(name)}`)
-      if (recipe.servings !== undefined && recipe.servings !== null && String(recipe.servings) !== '') out.push(`servings: ${yamlScalar(recipe.servings)}`)
-      if (recipe.source) out.push(`source: ${yamlScalar(recipe.source)}`)
-      if (recipe.sourceUrl) out.push(`source_url: ${yamlScalar(recipe.sourceUrl)}`)
-      if (recipe.prepTime) out.push(`prep_time: ${yamlScalar(recipe.prepTime)}`)
-      if (recipe.cookTime) out.push(`cook_time: ${yamlScalar(recipe.cookTime)}`)
-      if (recipe.difficulty) out.push(`difficulty: ${yamlScalar(recipe.difficulty)}`)
-      if (typeof recipe.rating === 'number') out.push(`rating: ${recipe.rating}`)
-      if (recipe.nutritionalInfo) out.push(`nutritional_info: ${yamlScalar(recipe.nutritionalInfo)}`)
-      if (Array.isArray(recipe.categories) && recipe.categories.length > 0) {
-        out.push(`categories: [${recipe.categories.map((c) => yamlScalar(c)).join(', ')}]`)
+      const scalar = (key) => {
+        const value = recipe[key]
+        return value === undefined || value === null ? '' : collapseSpace(value)
       }
-      if (recipe.notes) out.push(`notes: ${yamlBlock(recipe.notes)}`)
-      out.push(`ingredients: ${yamlBlock(ingredients.join('\n'))}`)
-      out.push(`directions: ${yamlBlock(directions.join('\n'))}`)
+      const canonical = {
+        name,
+        ingredients,
+        directions,
+      }
+      if (scalar('servings')) canonical.servings = scalar('servings')
+      if (scalar('source')) canonical.source = scalar('source')
+      if (scalar('sourceUrl')) canonical.sourceUrl = scalar('sourceUrl')
+      if (scalar('prepTime')) canonical.prepTime = scalar('prepTime')
+      if (scalar('cookTime')) canonical.cookTime = scalar('cookTime')
+      const categories = normalizeCategories(recipe.categories, Number(cfg.maxCategories) || 4)
+      if (categories.length > 0) canonical.categories = categories
+      const notes = normalizeNotes(recipe.notes)
+      if (notes.length > 0) canonical.notes = notes
+
+      // Fixed field order; difficulty, rating, and nutritionalInfo are deliberately never written.
+      const out = []
+      out.push(`name: ${yamlScalar(canonical.name)}`)
+      if (canonical.servings) out.push(`servings: ${yamlScalar(canonical.servings)}`)
+      if (canonical.source) out.push(`source: ${yamlScalar(canonical.source)}`)
+      if (canonical.sourceUrl) out.push(`source_url: ${yamlScalar(canonical.sourceUrl)}`)
+      if (canonical.prepTime) out.push(`prep_time: ${yamlScalar(canonical.prepTime)}`)
+      if (canonical.cookTime) out.push(`cook_time: ${yamlScalar(canonical.cookTime)}`)
+      if (canonical.categories) out.push(`categories: [${canonical.categories.map((c) => yamlScalar(c)).join(', ')}]`)
+      if (canonical.notes) out.push(`notes: ${yamlBlock(canonical.notes.join('\n'))}`)
+      out.push(`ingredients: ${yamlBlock(canonical.ingredients.join('\n'))}`)
+      out.push(`directions: ${yamlBlock(canonical.directions.join('\n'))}`)
       out.push('')
       const content = out.join('\n')
 
-      const filename = sanitizeFilename(args.filename ?? name) + '.yaml'
+      const base = sanitizeFilename(args.filename ?? name)
       const dir = await resolveOut(exec, args.outputDir ?? cfg.outputDir)
       await fsp.mkdir(dir, { recursive: true })
-      const target = path.join(dir, filename)
+      let target = path.join(dir, `${base}.yaml`)
+      for (let n = 2; await fsp.access(target).then(() => true, () => false); n += 1) {
+        target = path.join(dir, `${base}-${n}.yaml`)
+      }
       await fsp.writeFile(target, content, 'utf8')
-      return { path: target, name, content }
+      return { path: target, name, content, recipe: canonical }
     },
   })
 
