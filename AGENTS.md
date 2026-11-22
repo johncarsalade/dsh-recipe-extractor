@@ -1,0 +1,96 @@
+# AGENTS.md — guidance for AI agents working on this plugin
+
+This is the **recipe-extractor** DeepSeek Harness bundle (`@local/dsh-recipe-extractor`).
+It extracts recipes from Xiaohongshu (RedNote) links, web pages, and pasted text, reconciles
+them with the main agent, and writes Paprika-importable YAML files.
+
+Keep this file updated whenever a rule, tool, or decision below changes.
+
+## Repository layout
+
+| File | Purpose |
+| --- | --- |
+| `index.js` | Host plugin: all tools (no `@deepseek-ai/*` imports — services via `ctx` only) |
+| `SKILL.md` | The `recipe-extractor` skill: orchestration rules the main agent follows (read at apply time) |
+| `cordis.patch.yml` | Bundle patch: the `recipe-extractor` row, the `dsh-plugin-image-tools` row is NOT here (see below), and the `rednote-mcp` MCP row (scraper-only URL) |
+| `package.json` | Bundle manifest (`dsh.bundle`), exports, files |
+| `README.md` | Human docs; keep in sync with tool changes |
+| `icon.png` | Plugin icon (exact Paprika artwork, private use only) |
+
+## Hard rules (established with the user — do not change without asking)
+
+- **Ground truth: never invent.** Every fact must come from the collected evidence
+  (title, description, SRT, ASR, OCR, page text). Missing values stay missing.
+  Rewording/reorganizing is allowed; adding or changing facts is not.
+- **Source language is preserved** — no translation, no unit conversion. Exceptions:
+  temperatures are normalized to dual units `425°F/220°C` (round to nearest 5; fan-forced
+  values appended in the recipe's language when the recipe mentions them), and non-English
+  recipe names become `Original (English)` (use a provided clean English name; web-search
+  only when none is provided or the provided one is a sentence; never invent).
+- **YAML standard (enforced by `recipe_write_paprika_yaml`):** fixed field order
+  `name → servings → source → source_url → prep_time → cook_time → photo → notes →
+  ingredients → directions`; steps renumbered, restarting per `# Header` section
+  (blank line before every header except the first line of the directions); ingredient
+  group headers end with `:` with a blank line before each section; notes numbered when
+  multiple, plain when single; difficulty/rating/nutritional_info/categories accepted
+  but **never written**; collision → `-2`, `-3` suffixes; optional `photo:` via
+  `photoPath` (base64, ≤2.5 MB).
+- **Secrets live in the DSH credential store** (`~/.dsh/.credentials.yaml`), never in
+  config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN`, `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`.
+- **Fail fast** — no silent fallbacks. `recipe_fetch_web_text` throws on any Apify error
+  and the skill reports it to the user without improvising alternatives.
+- **The rednote MCP row is deliberately narrow** (scraper actor only, no `actors`
+  category). Research actor schemas via public APIs / docs during development — never by
+  re-widening the row casually.
+- **Photo card language:** the agent writes the question and option labels in the
+  language of the conversation.
+
+## Tool inventory
+
+- `recipe_download_media`, `recipe_probe_media`, `recipe_extract_audio`,
+  `recipe_extract_frames` — media pipeline (ffmpeg, 16 kHz mono WAV, frames + contact sheets).
+- `recipe_asr_transcribe` — OpenRouter `qwen/qwen3-asr-1.7b` via `/audio/transcriptions`
+  (base64 `input_audio`, format `wav`).
+- `recipe_ocr_frames` — OpenRouter `perceptron/perceptron-mk1`: judge contact sheets, then
+  transcribe selected frames.
+- `recipe_fetch_web_text` — Apify `rag-web-browser` via Apify REST; saves markdown to
+  `.recipe-extractor/web/<host-slug>.md` and returns path + preview. Fail-fast.
+- `recipe_collect_web_photos` — raw-HTML harvest (og:image, schema.org, `<img>`) with
+  structural digests per candidate; URL canonicalization + dHash dedup.
+- `recipe_prepare_photo_candidates` — vision ranking with digest-based rejection of
+  related-recipe cards / branding / icons / screenshots; smart square crop, ≤1600 px,
+  diversity guard; returns `candidate-N <- input image M`.
+- `recipe_write_paprika_yaml` — canonical YAML writer (rules above).
+
+## Relations to other plugins
+
+- **`dsh-plugin-image-tools`** (user's fork, installed as its own bundle): provides the
+  `ask_user_choice` image card used for photo selection. Coupling is by tool name in
+  SKILL.md prose only — our code never imports it; the skill falls back to the native
+  `ask_user_question` gallery when the tool is absent. **Parked future change:** make the
+  fork a dependency of this bundle (`github:` spec in `package.json` + row in
+  `cordis.patch.yml`) and drop the fallback. Requires committing/pushing the fork's
+  uncommitted lightbox fixes first.
+- **`rednote-mcp` row** (`@deepseek-ai/dsh-mcp-client`, scraper-only URL): the RedNote
+  flow uses `mcp__rednote__zen-studio--rednote-note-detail-scraper` plus the auto-added
+  run/dataset/abort helpers. Free-plan behavior: never request `downloadCovers`; the cover
+  comes from `images[0].url_original` in the dataset item.
+
+## Development workflow
+
+1. Edit files in the workspace bundle directory (the profile install is a **link**).
+2. `node --check index.js` (and `client.js` if present) before deploying.
+3. Redeploy with `plugin_manager`: `remove_bundle @local/dsh-recipe-extractor` then
+   `install_bundle <absolute bundle dir>` — required to reload the module generation and
+   the skill (the skill is read from SKILL.md at apply time).
+4. Test against the known regression pages: recipetineats antipasto-chickpea-salad
+   (photos retained) and joshuaweissman tonkatsu (related-recipe column rejected).
+5. Update `README.md` (and this file) in the same change.
+
+## Config defaults (plugin row config)
+
+`asrModel` qwen/qwen3-asr-1.7b · `ocrModel` perceptron/perceptron-mk1 ·
+`tempDir` .recipe-extractor · `outputDir` recipes · `frameIntervalSec` 3 · `maxFrames` 60 ·
+`maxSheets` 3 · `maxOcrFrames` 12 · `maxAudioSeconds` 600 · `photoMaxSize` 1600 ·
+`photoMaxCount` 4 · `photoQuality` 3 · `ffmpegPath` ffmpeg · `ffprobePath` ffprobe ·
+`frameScale` 1280 · `sheetScale` 480.

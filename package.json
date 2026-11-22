@@ -12,6 +12,7 @@
     "index.js",
     "cordis.patch.yml",
     "SKILL.md",
+    "AGENTS.md",
     "README.md",
     "locale/*.json",
     "icon.png"
