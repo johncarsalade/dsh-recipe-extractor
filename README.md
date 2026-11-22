@@ -42,7 +42,10 @@ Create a dedicated Apify token (you can scope it to the RedNote scraper actor) a
 | `recipe_extract_frames` | Frame sampling + 4×4 contact sheets for OCR judging. |
 | `recipe_asr_transcribe` | OpenRouter speech-to-text (`qwen/qwen3-asr-1.7b`). |
 | `recipe_ocr_frames` | OpenRouter vision OCR (`perceptron/perceptron-mk1`): judge frames, then transcribe. |
-| `recipe_write_paprika_yaml` | Validate, normalize to the standard format, and save the Paprika YAML file. |
+| `recipe_fetch_web_text` | Fetch a web page via the Apify `rag-web-browser` actor (paid, ~$0.0025/page, intended) and save the markdown to the plugin temp folder; returns the file path and a short preview. Fails fast — no fallback. |
+| `recipe_collect_web_photos` | Harvest candidate dish-photo URLs from a recipe page (og:image, schema.org, `<img>`) with structural digests, download them, and dedup near-identical variants (URL canonicalization + perceptual hash). |
+| `recipe_prepare_photo_candidates` | Vision-ranked photo candidates: rejects related-recipe cards, branding, icons and other non-dish images (pixels + structural digests), then square crop (model-chosen region), 1600 px cap, JPEG. |
+| `recipe_write_paprika_yaml` | Validate, normalize to the standard format, and save the Paprika YAML file (optional base64 `photo:` via `photoPath`). |
 
 ## Standard recipe format
 
@@ -55,6 +58,8 @@ Create a dedicated Apify token (you can scope it to the RedNote scraper actor) a
 - Full-width digits are converted to ASCII and whitespace is collapsed; units are never converted and text is never translated.
 - Temperatures in directions and notes are always written in both `°F` and `°C` (converted and rounded to the nearest 5), with the fan-forced/convection equivalent appended in parentheses when the recipe mentions one; gas marks are left as written.
 - Non-English recipe names are written `Original (English)`: the English name comes from the source when provided, else from a web search for the established dish name; when no credible candidate exists the original name stays alone.
+- Photo (optional): the user picks among at most 4 vision-ranked, content-deduped candidates (RedNote cover + video frames, or page photos for web recipes; text recipes get none). Web candidates carry structural digests so related-recipe columns, author/branding and other non-dish images are rejected before ranking. The chosen photo is square-cropped, capped at 1600×1600 JPEG, and base64-encoded into the `photo:` field.
+- The photo picker uses `ask_user_choice` from the optional [dsh-plugin-image-tools](https://github.com/Pasumao/dsh-plugin-image-tools) plugin when installed (a zoomable image selection card in the Web GUI); without it, a numbered gallery plus the native question card is used.
 - Existing filenames are never overwritten: a repeat save becomes `<name>-2.yaml`, `<name>-3.yaml`, and so on.
 - The tool returns the canonicalized recipe JSON it actually wrote, so what you review is what was saved.
 
@@ -76,6 +81,9 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
     maxSheets: 3
     maxOcrFrames: 12
     maxAudioSeconds: 600         # cost guardrail for ASR
+    photoMaxSize: 1600           # max photo edge in px before base64
+    photoMaxCount: 4             # photo candidates presented to the user
+    photoQuality: 3              # ffmpeg JPEG quality for photos (~90%)
     ffmpegPath: ffmpeg
     ffprobePath: ffprobe
     frameScale: 1280             # full-res frame width for stage-2 OCR
@@ -85,5 +93,6 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
 ## Troubleshooting
 
 - **`rednote` MCP tools missing / waiting for credentials** — check `RECIPE_EXTRACTOR_APIFY_TOKEN` in the credential store; the MCP row resolves it at connection time.
+- **`recipe_fetch_web_text` fails** — the Apify run's error is reported directly (quota, actor outage, timeouts). It is deliberate that the tool has no fallback; fix the Apify-side cause or report it.
 - **ASR/OCR reports a missing key** — check `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`.
 - **Paprika import fails** — the YAML must stay UTF-8 with the `ingredients:`/`directions:` block scalars; validate with an online YAML validator.

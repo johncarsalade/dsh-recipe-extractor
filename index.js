@@ -39,6 +39,9 @@ const DEFAULTS = {
   ffprobePath: 'ffprobe',
   frameScale: 1280,
   sheetScale: 480,
+  photoMaxSize: 1600,
+  photoMaxCount: 4,
+  photoQuality: 3,
 }
 
 function configOf(raw = {}) {
@@ -247,7 +250,7 @@ export function apply(ctx, rawConfig = {}) {
     return path.resolve(await sessionDir(exec), dir)
   }
 
-  const runChild = (cmd, args, { signal, timeoutMs = 180000 } = {}) =>
+  const runChild = (cmd, args, { signal, timeoutMs = 180000, binary = false } = {}) =>
     new Promise((resolve, reject) => {
       let child
       try {
@@ -257,6 +260,7 @@ export function apply(ctx, rawConfig = {}) {
         return
       }
       let stdout = ''
+      const chunks = []
       let stderr = ''
       const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
       const onAbort = () => child.kill('SIGKILL')
@@ -269,7 +273,10 @@ export function apply(ctx, rawConfig = {}) {
         }
         signal.addEventListener('abort', onAbort, { once: true })
       }
-      child.stdout.on('data', (d) => { stdout += d })
+      child.stdout.on('data', (d) => {
+        if (binary) chunks.push(d)
+        else stdout += d
+      })
       child.stderr.on('data', (d) => { stderr += d })
       child.on('error', (error) => {
         clearTimeout(timer)
@@ -287,7 +294,7 @@ export function apply(ctx, rawConfig = {}) {
           reject(new Error(`command failed (exit ${code}): ${cmd} ${args.join(' ')}\n${stderr.slice(-2000)}`))
           return
         }
-        resolve({ stdout, stderr })
+        resolve({ stdout: binary ? Buffer.concat(chunks) : stdout, stderr })
       })
     })
 
@@ -313,6 +320,119 @@ export function apply(ctx, rawConfig = {}) {
   const dataUri = async (file, mime) => {
     const b64 = (await fsp.readFile(file)).toString('base64')
     return `data:${mime};base64,${b64}`
+  }
+
+  // ---- perceptual dedup helpers -------------------------------------------
+
+  const popcount = (v) => {
+    let n = 0
+    while (v !== 0n) {
+      v &= v - 1n
+      n += 1
+    }
+    return n
+  }
+
+  /** 64-bit dHash: 9x8 grayscale via ffmpeg; resolution-invariant, so the same photo at any size hashes the same. */
+  const dhash = async (file, exec) => {
+    const { stdout } = await runChild(cfg.ffmpegPath, ['-v', 'error', '-i', file, '-vf', 'scale=9:8,format=gray', '-f', 'rawvideo', '-'], { signal: exec.signal, timeoutMs: 120000, binary: true })
+    const bytes = stdout
+    if (!Buffer.isBuffer(bytes) || bytes.length < 72) throw new Error('unexpected dhash frame size')
+    let hash = 0n
+    for (let r = 0; r < 8; r += 1) {
+      for (let c = 0; c < 8; c += 1) {
+        hash = (hash << 1n) | BigInt(bytes[r * 9 + c] > bytes[r * 9 + c + 1] ? 1 : 0)
+      }
+    }
+    return hash
+  }
+
+  const DUP_DISTANCE = 6
+
+  /**
+   * Group near-identical images (same photo at different resolutions or zooms) by dHash
+   * Hamming distance; each group contributes its largest variant. Images whose hash cannot
+   * be computed stay as their own group.
+   */
+  const dedupByContent = async (items, exec) => {
+    const groups = []
+    for (const item of items) {
+      let hash = null
+      try {
+        hash = await dhash(item.path, exec)
+      } catch { /* unhashable images stay as their own group */ }
+      if (hash === null) {
+        groups.push({ hash: null, best: item })
+        continue
+      }
+      let placed = false
+      for (const group of groups) {
+        if (group.hash !== null && popcount(group.hash ^ hash) <= DUP_DISTANCE) {
+          if ((item.bytes ?? 0) > (group.best.bytes ?? 0)) {
+            group.best = item
+            group.hash = hash
+          }
+          placed = true
+          break
+        }
+      }
+      if (!placed) groups.push({ hash, best: item })
+    }
+    return groups.map((group) => group.best)
+  }
+
+  // ---- Apify REST helpers -------------------------------------------------
+
+  const apifyToken = async () => {
+    const token = await credential('RECIPE_EXTRACTOR_APIFY_TOKEN')
+    if (!token) {
+      throw new Error('Apify token missing: add RECIPE_EXTRACTOR_APIFY_TOKEN under refs: in the DSH credential store (~/.dsh/.credentials.yaml)')
+    }
+    return token
+  }
+
+  const apifyFetch = async (path, init, exec) => {
+    const token = await apifyToken()
+    return fetch(`https://api.apify.com/v2/${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...(init && init.headers ? init.headers : {}),
+      },
+      signal: exec.signal,
+    })
+  }
+
+  /** Run an actor, poll to a terminal state, and return its dataset items. Fails fast on any error. */
+  const runActor = async (actorId, input, exec, { pollMs = 3000, maxWaitMs = 240000 } = {}) => {
+    const start = await apifyFetch(`acts/${actorId}/runs`, { method: 'POST', body: JSON.stringify(input) }, exec)
+    const started = await start.json().catch(() => ({}))
+    if (!start.ok || !started?.data?.id) {
+      const message = started?.error?.message || `${start.status} ${start.statusText}`
+      throw new Error(`Apify actor ${actorId} failed to start: ${message}`)
+    }
+    const runId = started.data.id
+    const datasetId = started.data.defaultDatasetId
+    const deadline = Date.now() + maxWaitMs
+    let status
+    for (;;) {
+      if (Date.now() > deadline) {
+        throw new Error(`Apify actor ${actorId} run ${runId} did not finish within ${Math.round(maxWaitMs / 1000)}s`)
+      }
+      const res = await apifyFetch(`actor-runs/${runId}`, {}, exec)
+      const payload = await res.json().catch(() => ({}))
+      status = payload?.data?.status
+      if (status === 'SUCCEEDED') break
+      if (['FAILED', 'ABORTED', 'TIMED-OUT'].includes(status)) {
+        throw new Error(`Apify actor ${actorId} run ${runId} ended with status ${status}: ${payload?.data?.statusMessage ?? ''}`.trim())
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollMs))
+    }
+    if (!datasetId) throw new Error(`Apify actor ${actorId} run ${runId}: no dataset id returned`)
+    const itemsRes = await apifyFetch(`datasets/${datasetId}/items?format=json&clean=true`, {}, exec)
+    const items = await itemsRes.json().catch(() => ({}))
+    return { runId, datasetId, items: Array.isArray(items) ? items : [] }
   }
 
   // ---- tools --------------------------------------------------------------
@@ -678,6 +798,425 @@ export function apply(ctx, rawConfig = {}) {
   })
 
   tools.push({
+    name: 'recipe_fetch_web_text',
+    description:
+      'Fetch a recipe web page as clean markdown through the Apify rag-web-browser actor (paid, ~$0.0025 per page — intended usage). '
+      + 'Saves the markdown to a .md file in the plugin temp folder and returns the file path with a short preview. '
+      + 'Fails fast: on any Apify error this tool throws with the run details; report the error to the user, do not improvise alternative fetch methods.',
+    parameters: {
+      url: { type: 'string', required: true, description: 'HTTP(S) URL of the recipe page to fetch.' },
+    },
+    output: {
+      schema: outputSchema({
+        path: 'string',
+        title: 'string',
+        sourceUrl: 'string',
+        runId: 'string',
+        chars: 'number',
+        preview: 'string',
+      }, ['path', 'sourceUrl']),
+      render: (_args, value) => textBlock(
+        `saved ${value.path} (${value.chars} chars) via Apify run ${value.runId}\n\n`
+        + (value.title ? `title: ${value.title}\n\n` : '')
+        + (value.preview ? `--- preview (first 1500 chars) ---\n${value.preview}\n\n` : '')
+        + 'read the full text with the read tool, in chunks for long pages.',
+      ),
+    },
+    timeoutMs: 300000,
+    async execute(args, exec) {
+      const url = String(args.url)
+      if (!/^https?:\/\//i.test(url)) throw new Error('url must start with http(s)://')
+      const parsed = new URL(url)
+      const { runId, items } = await runActor('apify~rag-web-browser', {
+        query: url,
+        outputFormats: ['markdown'],
+        requestTimeoutSecs: 60,
+        htmlTransformer: 'readable text',
+        removeCookieWarnings: false,
+      }, exec)
+      const item = items[0] ?? {}
+      const markdown = typeof item.markdown === 'string' ? item.markdown : ''
+      if (!markdown) throw new Error(`Apify rag-web-browser run ${runId} returned no markdown for ${url}`)
+      const slug = sanitizeFilename(`${parsed.hostname}-${path.basename(parsed.pathname).replace(/\.[^.]+$/, '') || 'page'}`) || 'page'
+      const dir = path.join(await resolveOut(exec, cfg.tempDir), 'web')
+      await fsp.mkdir(dir, { recursive: true })
+      const file = path.join(dir, `${slug}.md`)
+      await fsp.writeFile(file, markdown, 'utf8')
+      const preview = markdown.length > 1500 ? `${markdown.slice(0, 1500)}…` : markdown
+      return {
+        path: file,
+        title: typeof item.metadata?.title === 'string' ? item.metadata.title : '',
+        sourceUrl: typeof item.metadata?.url === 'string' ? item.metadata.url : url,
+        runId,
+        chars: markdown.length,
+        preview,
+      }
+    },
+  })
+
+  tools.push({
+    name: 'recipe_collect_web_photos',
+    description:
+      'Fetch a recipe web page, harvest candidate dish-photo image URLs (og:image, schema.org recipe images, and <img> tags), '
+      + 'download them into the plugin temp folder, and return their local paths. Does not rank or crop — '
+      + 'feed the result to recipe_prepare_photo_candidates.',
+    parameters: {
+      url: { type: 'string', required: true, description: 'HTTP(S) URL of the recipe page.' },
+      maxCandidates: { type: 'number', description: 'Cap on downloaded candidates (default 10, max 20).' },
+      workDir: { type: 'string', description: 'Optional output directory; defaults to a subfolder of the plugin temp dir.' },
+    },
+    output: {
+      schema: outputSchema({
+        workDir: 'string',
+        candidates: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              source: { type: 'string' },
+              url: { type: 'string' },
+              path: { type: 'string' },
+              bytes: { type: 'number' },
+              digest: { type: 'string' },
+            },
+            required: ['path'],
+          },
+        },
+        total: 'number',
+        downloaded: 'number',
+      }, ['workDir', 'candidates', 'total']),
+      render: (_args, value) => textBlock(
+        `collected ${value.total} distinct candidate photo(s) (${value.downloaded} downloaded) in ${value.workDir}\n\n`
+        + value.candidates.map((c) => `${c.path} | ${c.digest || '(no digest)'}`).join('\n'),
+      ),
+    },
+    timeoutMs: 180000,
+    async execute(args, exec) {
+      const url = String(args.url)
+      if (!/^https?:\/\//i.test(url)) throw new Error('url must start with http(s)://')
+      const cap = Math.min(Math.max(args.maxCandidates ?? 10, 1), 20)
+      const base = await resolveOut(exec, args.workDir ?? cfg.tempDir)
+      const parsed = new URL(url)
+      const slug = sanitizeFilename(`${parsed.hostname}-${path.basename(parsed.pathname).replace(/\.[^.]+$/, '') || 'page'}`) || 'page'
+      const workDir = path.join(base, 'photos', slug)
+      await fsp.mkdir(workDir, { recursive: true })
+      const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
+      const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: exec.signal, redirect: 'follow' })
+      if (!res.ok) throw new Error(`page fetch failed: HTTP ${res.status} ${res.statusText}`)
+      const html = await res.text()
+
+      const urls = new Set()
+      // Structural digests per URL: context the vision model uses to reject related-recipe
+      // cards, author/branding, icons and other non-dish images. Keyed by href and by
+      // pathname so canonicalized variants still resolve.
+      const digestByUrl = new Map()
+      const compactDigest = (s, n) => {
+        const t = String(s).replace(/\s+/g, ' ').trim()
+        return t.length > n ? `${t.slice(0, n - 1)}…` : t
+      }
+      const putDigest = (absolute, digest, overwrite) => {
+        if (!overwrite && digestByUrl.has(absolute.href)) return
+        digestByUrl.set(absolute.href, digest)
+        const key = `${absolute.protocol}//${absolute.host}${absolute.pathname}`
+        if (!overwrite && digestByUrl.has(key)) return
+        digestByUrl.set(key, digest)
+      }
+      const digestFor = (absolute) => {
+        if (digestByUrl.has(absolute.href)) return digestByUrl.get(absolute.href)
+        const key = `${absolute.protocol}//${absolute.host}${absolute.pathname}`
+        return digestByUrl.get(key) ?? ''
+      }
+      // <img> tags first (richest context: surrounding headings, anchors, classes, position).
+      const imgMatches = [...html.matchAll(/<img[^>]*(?:src|data-src|data-lazy-src)=["']([^"']+)["']/gi)]
+      imgMatches.forEach((m, i) => {
+        let absolute
+        try {
+          absolute = new URL(m[1].replace(/&amp;/g, '&'), parsed)
+        } catch { return }
+        const before = html.slice(Math.max(0, m.index - 4000), m.index)
+        const alt = m[0].match(/alt=["']([^"']{0,80})["']/i)?.[1] ?? ''
+        const headings = [...before.matchAll(/<h[1-4][^>]*>\s*([^<]{0,80})/gi)]
+        const heading = headings.length > 0 ? headings[headings.length - 1][1] : ''
+        const anchors = [...before.slice(-1500).matchAll(/href=["']([^"']{0,120})["']/gi)]
+        const anchor = anchors.length > 0 ? anchors[anchors.length - 1][1] : ''
+        const classes = [...before.matchAll(/class=["']([^"']{0,60})["']/gi)].slice(-8)
+          .map((c) => c[1].split(/\s+/).slice(0, 3).join('.')).join(' ')
+        putDigest(absolute, compactDigest(
+          `pos ${i + 1}/${imgMatches.length} | alt:"${alt}" | heading:"${heading}" | anchor:"${anchor}" | classes: ${classes}`, 260,
+        ), true)
+        urls.add(m[1])
+      })
+      // og:image metas (fill only when no richer digest exists).
+      for (const m of html.matchAll(/<meta[^>]+property=["']og:image(?::\w+)?["'][^>]+content=["']([^"']+)["']/gi)) {
+        urls.add(m[1])
+        try { putDigest(new URL(m[1].replace(/&amp;/g, '&'), parsed), 'og:image', false) } catch { /* skip */ }
+      }
+      for (const m of html.matchAll(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::\w+)?["']/gi)) {
+        urls.add(m[1])
+        try { putDigest(new URL(m[1].replace(/&amp;/g, '&'), parsed), 'og:image', false) } catch { /* skip */ }
+      }
+      // schema.org ld+json images (fill only when no richer digest exists).
+      for (const m of html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+        try {
+          const data = JSON.parse(m[1])
+          const walk = (node) => {
+            if (!node || typeof node !== 'object') return
+            const addImage = (value) => {
+              urls.add(value)
+              try { putDigest(new URL(value.replace(/&amp;/g, '&'), parsed), 'schema recipe image', false) } catch { /* skip */ }
+            }
+            if (typeof node.image === 'string') addImage(node.image)
+            else if (Array.isArray(node.image)) {
+              for (const im of node.image) {
+                if (typeof im === 'string') addImage(im)
+                else if (im && typeof im.url === 'string') addImage(im.url)
+              }
+            }
+            if (typeof node.thumbnailUrl === 'string') addImage(node.thumbnailUrl)
+            for (const v of Object.values(node)) {
+              if (Array.isArray(v)) v.forEach(walk)
+              else walk(v)
+            }
+          }
+          walk(data)
+        } catch { /* skip malformed ld+json */ }
+      }
+
+      // URL-level canonicalization: one variant per pathname (shortest query string wins),
+      // icon/logo/avatar and thumbnail-style paths dropped. CDN sizing variants of the same
+      // photo share a pathname, so this collapses most duplicates before downloading.
+      const byPath = new Map()
+      for (const raw of urls) {
+        let absolute
+        try {
+          absolute = new URL(raw.replace(/&amp;/g, '&'), parsed)
+        } catch { continue }
+        if (/(icon|logo|avatar|pixel|gravatar|sprite|emoji|badge|1x1|placeholder)/i.test(absolute.pathname)) continue
+        if (/(\/thumbs?\/|[-_]?\d{2,4}x\d{2,4}(?=[._]))/i.test(absolute.pathname)) continue
+        const key = `${absolute.protocol}//${absolute.host}${absolute.pathname}`
+        const existing = byPath.get(key)
+        if (existing === undefined || absolute.search.length < existing.search.length) byPath.set(key, absolute)
+      }
+
+      const rawCandidates = []
+      const seen = new Set()
+      for (const absolute of byPath.values()) {
+        if (rawCandidates.length >= Math.min(cap * 3, 30)) break
+        if (seen.has(absolute.href)) continue
+        seen.add(absolute.href)
+        try {
+          const imgRes = await fetch(absolute.href, { headers: { 'User-Agent': UA }, signal: exec.signal, redirect: 'follow' })
+          if (!imgRes.ok) continue
+          const contentType = imgRes.headers.get('content-type') || ''
+          if (!contentType.startsWith('image/')) continue
+          const buf = Buffer.from(await imgRes.arrayBuffer())
+          if (buf.length < 5000 || buf.length > 15 * 1024 * 1024) continue
+          const file = path.join(workDir, `raw-${String(rawCandidates.length + 1).padStart(2, '0')}.jpg`)
+          await fsp.writeFile(file, buf)
+          rawCandidates.push({ source: 'page', url: absolute.href, path: file, bytes: buf.length, digest: digestFor(absolute) })
+        } catch { /* skip broken image */ }
+      }
+      if (rawCandidates.length === 0) throw new Error('no usable image candidates found on the page')
+      // Content dedup: drop near-identical photos (different resolutions/zooms of the same image).
+      const candidates = (await dedupByContent(rawCandidates, exec)).slice(0, cap)
+      if (candidates.length === 0) throw new Error('no usable image candidates found on the page')
+      return { workDir, candidates, total: candidates.length, downloaded: rawCandidates.length }
+    },
+  })
+
+  tools.push({
+    name: 'recipe_prepare_photo_candidates',
+    description:
+      'Rank candidate recipe photos with the OpenRouter vision model (finished dish visible, minimal text/watermarks) and produce up to '
+      + 'maxCount square-cropped JPEGs: the model suggests where to center the square crop, the crop is applied to the ORIGINAL image, '
+      + 'and the result is resized to at most 1600 px. Structural digests from recipe_collect_web_photos are used to reject related-recipe '
+      + 'cards, author/branding, icons, screenshots, and any photo that is not this recipe. Returns the prepared candidates ordered best-first.',
+    parameters: {
+      images: { type: 'array', items: { type: 'string' }, required: true, description: 'Absolute paths of candidate image files.' },
+      digests: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional structural digests for each image, in the same order as images (produced by recipe_collect_web_photos).',
+      },
+      maxCount: { type: 'number', description: 'Maximum prepared candidates (default 4).' },
+      workDir: { type: 'string', description: 'Optional output directory; defaults to a subfolder of the plugin temp dir.' },
+      hint: { type: 'string', description: 'Optional hint, e.g. the dish name, to guide the ranking.' },
+    },
+    output: {
+      schema: outputSchema({
+        outputDir: 'string',
+        candidates: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              rank: { type: 'number' },
+              index: { type: 'number' },
+              path: { type: 'string' },
+              width: { type: 'number' },
+              height: { type: 'number' },
+              bytes: { type: 'number' },
+            },
+            required: ['rank', 'path'],
+          },
+        },
+        ranked: { type: 'array', items: { type: 'number' } },
+        model: 'string',
+      }, ['outputDir', 'candidates', 'ranked', 'model']),
+      render: (_args, value) => textBlock(
+        `prepared ${value.candidates.length} photo candidate(s) in ${value.outputDir}\n\n`
+        + value.candidates.map((c) => `candidate-${c.rank}.jpg <- input image ${c.index}`).join('\n'),
+      ),
+    },
+    timeoutMs: 900000,
+    async execute(args, exec) {
+      const images = Array.isArray(args.images) ? args.images.map(String) : []
+      if (images.length === 0) throw new Error('images must be a non-empty array of paths')
+      const maxCount = Math.min(Math.max(args.maxCount ?? cfg.photoMaxCount, 1), 6)
+      const base = await resolveOut(exec, args.workDir ?? cfg.tempDir)
+      const workDir = path.join(base, 'photos', `prepared-${Date.now()}`)
+      const previewsDir = path.join(workDir, 'previews')
+      await fsp.mkdir(previewsDir, { recursive: true })
+
+      // Content dedup before ranking: near-identical photos (same image at different
+      // resolutions/zooms) collapse into their largest variant, so ranking sees distinct photos.
+      const digests = Array.isArray(args.digests) ? args.digests.map(String) : []
+      const withBytes = []
+      for (let i = 0; i < images.length; i += 1) {
+        try {
+          withBytes.push({ path: images[i], bytes: (await fsp.stat(images[i])).size, idx: i })
+        } catch { /* skip unreadable paths */ }
+      }
+      const unique = await dedupByContent(withBytes, exec)
+
+      // Build readable metadata + small ranking previews (max 8 images in one vision call).
+      const meta = []
+      for (let i = 0; i < Math.min(unique.length, 8); i += 1) {
+        const src = unique[i].path
+        let info
+        try {
+          info = await probe(src, exec)
+        } catch { continue }
+        if (!info.hasVideo || !info.width) continue
+        const preview = path.join(previewsDir, `p${i + 1}.jpg`)
+        try {
+          await runChild(cfg.ffmpegPath, ['-y', '-i', src, '-vf', "scale='min(640,iw)':-2", '-q:v', '3', '-frames:v', '1', preview], { signal: exec.signal, timeoutMs: 120000 })
+        } catch { continue }
+        meta.push({
+          index: i,
+          src,
+          width: info.width,
+          height: info.height,
+          digest: typeof digests[unique[i].idx] === 'string' ? digests[unique[i].idx] : '',
+        })
+      }
+      if (meta.length === 0) throw new Error('no readable images among the candidates')
+
+      // Vision ranking with crop hints and structural rejection (failure falls back to
+      // input order + center crop, keeping all images).
+      let ranked = meta.map((m) => m.index + 1)
+      const cropHints = {}
+      try {
+        const key = await openrouterKey()
+        const hint = args.hint ? ` The dish is: ${String(args.hint)}.` : ''
+        const contextLines = meta
+          .map((m, idx) => `Image ${idx + 1} context: ${m.digest || 'unknown'}`)
+          .join('\n')
+        const prompt =
+          'You are choosing the best photo for a recipe. Criteria, most important first: '
+          + '1) shows the FINISHED dish, 2) little or no text, watermark, or logo, 3) good composition and lighting.'
+          + hint
+          + ' Each image comes with structural context from the page (alt text, headings, link targets, container classes, position). '
+          + 'Use the context and the pixels to REJECT images that are NOT a photo of this recipe: related-recipe cards, other dishes, '
+          + 'author or brand photos, icons, UI screenshots, or decorative graphics. '
+          + 'If several images show the same photo at different zooms or crops, treat them as one entry and rank only the best variant; '
+          + 'prefer visually distinct images.'
+          + ' The images are numbered 1..N. Reply with ONLY a JSON object: '
+          + '{"reject":[<1-based indices of images that are not this recipe>, may be empty], '
+          + '"ranked":[<1-based image indices, best first, excluding rejected ones>], '
+          + '"crops":{"<index>":{"anchor":"top|center|bottom","bias":"left|center|right"}}} '
+          + 'where crops tells, for each ranked image, where to center a SQUARE crop that keeps the dish.'
+          + '\n\n' + contextLines
+        const content = [{ type: 'text', text: prompt }]
+        for (const m of meta) {
+          content.push({ type: 'image_url', image_url: { url: await dataUri(path.join(previewsDir, `p${m.index + 1}.jpg`), 'image/jpeg') } })
+        }
+        const res = await fetch(`${cfg.openrouterBaseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: cfg.ocrModel, messages: [{ role: 'user', content }] }),
+          signal: exec.signal,
+        })
+        const payload = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(payload?.error?.message || `${res.status} ${res.statusText}`)
+        const reply = payload.choices?.[0]?.message?.content ?? ''
+        const parsed = parseJsonLoose(reply)
+        const rejected = new Set(
+          Array.isArray(parsed.reject)
+            ? parsed.reject.map(Number).filter((k) => Number.isInteger(k))
+            : [],
+        )
+        if (Array.isArray(parsed.ranked)) {
+          ranked = parsed.ranked
+            .map(Number)
+            .filter((k) => Number.isInteger(k) && !rejected.has(k) && meta.some((m) => m.index + 1 === k))
+        } else if (rejected.size > 0) {
+          ranked = ranked.filter((k) => !rejected.has(k))
+        }
+        if (parsed.crops && typeof parsed.crops === 'object') {
+          for (const [k, v] of Object.entries(parsed.crops)) {
+            if (v && typeof v === 'object') cropHints[Number(k)] = v
+          }
+        }
+      } catch (error) {
+        ctx.logger?.warn(`recipe-extractor: photo ranking failed, using input order and center crop: ${error.message}`)
+      }
+
+      // Prepare the top candidates from the ORIGINAL images, skipping any that are
+      // near-identical to an already-selected one (diversity guard, belt and braces).
+      const maxSize = Number(cfg.photoMaxSize) || 1600
+      const quality = Number(cfg.photoQuality) || 3
+      const outDir = path.join(workDir, 'out')
+      await fsp.mkdir(outDir, { recursive: true })
+      const hashCache = new Map()
+      const hashOf = async (file) => {
+        if (!hashCache.has(file)) {
+          hashCache.set(file, await dhash(file, exec).catch(() => null))
+        }
+        return hashCache.get(file)
+      }
+      const selectedHashes = []
+      const candidates = []
+      for (const idx1 of ranked) {
+        if (candidates.length >= maxCount) break
+        const m = meta.find((x) => x.index + 1 === idx1)
+        if (!m) continue
+        const h = await hashOf(m.src)
+        if (h !== null && selectedHashes.some((s) => s !== null && popcount(s ^ h) <= DUP_DISTANCE)) continue
+        const hintCrop = cropHints[idx1] || {}
+        const anchor = ['top', 'center', 'bottom'].includes(hintCrop.anchor) ? hintCrop.anchor : 'center'
+        const bias = ['left', 'center', 'right'].includes(hintCrop.bias) ? hintCrop.bias : 'center'
+        const size = Math.min(m.width, m.height)
+        const x = bias === 'left' ? 0 : bias === 'right' ? m.width - size : Math.round((m.width - size) / 2)
+        const y = anchor === 'top' ? 0 : anchor === 'bottom' ? m.height - size : Math.round((m.height - size) / 2)
+        const rank = candidates.length + 1
+        const out = path.join(outDir, `candidate-${rank}.jpg`)
+        await runChild(cfg.ffmpegPath, [
+          '-y', '-i', m.src,
+          '-vf', `crop=${size}:${size}:${x}:${y},scale='min(${maxSize},${size})':-2`,
+          '-q:v', String(quality), '-frames:v', '1', out,
+        ], { signal: exec.signal, timeoutMs: 180000 })
+        const stat = await fsp.stat(out)
+        const dims = await probe(out, exec)
+        candidates.push({ rank, index: m.index + 1, path: out, width: dims.width, height: dims.height, bytes: stat.size })
+        selectedHashes.push(h)
+      }
+      if (candidates.length === 0) throw new Error('no candidates could be prepared')
+      return { outputDir: outDir, candidates, ranked: candidates.map((c) => c.index), model: cfg.ocrModel }
+    },
+  })
+
+  tools.push({
     name: 'recipe_write_paprika_yaml',
     description:
       'Write a canonical recipe as a Paprika-importable YAML file (UTF-8) with a fixed, consistent format. '
@@ -696,6 +1235,12 @@ export function apply(ctx, rawConfig = {}) {
           + 'optional: servings, source, sourceUrl, prepTime, cookTime, notes (string or array of lines). '
           + 'difficulty, rating, nutritionalInfo, and categories are accepted but never written.',
       },
+      photoPath: {
+        type: 'string',
+        description:
+          'Optional absolute path of the chosen square photo (JPEG). The tool base64-encodes it into the photo field; '
+          + 'omitting it writes the recipe without a photo.',
+      },
       outputDir: { type: 'string', description: 'Optional output directory; defaults to the workspace recipes folder.' },
       filename: { type: 'string', description: 'Optional filename without extension; defaults to the sanitized recipe name.' },
     },
@@ -705,6 +1250,7 @@ export function apply(ctx, rawConfig = {}) {
         name: 'string',
         content: 'string',
         recipe: { type: 'object' },
+        photoIncluded: 'boolean',
       }, ['path', 'name', 'content', 'recipe']),
       render: (_args, value) => textBlock(`saved ${value.path}\n\n${value.content}`),
     },
@@ -742,6 +1288,17 @@ export function apply(ctx, rawConfig = {}) {
       const notes = normalizeNotes(recipe.notes)
       if (notes.length > 0) canonical.notes = notes
 
+      // Optional photo: read the chosen JPEG and base64-encode it (raw base64, per Paprika's format).
+      let photoB64 = ''
+      if (args.photoPath) {
+        const photoPath = String(args.photoPath)
+        const stat = await fsp.stat(photoPath)
+        if (stat.size > 2.5 * 1024 * 1024) throw new Error('photo file exceeds 2.5 MB; prepare it with recipe_prepare_photo_candidates first')
+        const info = await probe(photoPath, exec).catch(() => undefined)
+        if (info && !info.hasVideo) throw new Error('photoPath does not point to a readable image')
+        photoB64 = (await fsp.readFile(photoPath)).toString('base64')
+      }
+
       // Fixed field order; difficulty, rating, nutritionalInfo, and categories are deliberately never written.
       const out = []
       out.push(`name: ${yamlScalar(canonical.name)}`)
@@ -750,6 +1307,7 @@ export function apply(ctx, rawConfig = {}) {
       if (canonical.sourceUrl) out.push(`source_url: ${yamlScalar(canonical.sourceUrl)}`)
       if (canonical.prepTime) out.push(`prep_time: ${yamlScalar(canonical.prepTime)}`)
       if (canonical.cookTime) out.push(`cook_time: ${yamlScalar(canonical.cookTime)}`)
+      if (photoB64) out.push(`photo: ${photoB64}`)
       if (canonical.notes) out.push(`notes: ${yamlBlock(canonical.notes.join('\n'))}`)
       out.push(`ingredients: ${yamlBlock(canonical.ingredients.join('\n'))}`)
       out.push(`directions: ${yamlBlock(canonical.directions.join('\n'))}`)
@@ -764,7 +1322,7 @@ export function apply(ctx, rawConfig = {}) {
         target = path.join(dir, `${base}-${n}.yaml`)
       }
       await fsp.writeFile(target, content, 'utf8')
-      return { path: target, name, content, recipe: canonical }
+      return { path: target, name, content, recipe: canonical, photoIncluded: photoB64.length > 0 }
     },
   })
 

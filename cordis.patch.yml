@@ -8,7 +8,7 @@
       config:
         serverName: rednote
         transport: streamable-http
-        url: 'https://mcp.apify.com?tools=actors,zen-studio/rednote-note-detail-scraper&telemetry-enabled=false'
+        url: 'https://mcp.apify.com?tools=zen-studio/rednote-note-detail-scraper&telemetry-enabled=false'
         expandTemplates: true
         headers:
           Authorization: 'Bearer ${credential:RECIPE_EXTRACTOR_APIFY_TOKEN}'

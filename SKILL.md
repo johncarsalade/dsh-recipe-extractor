@@ -8,12 +8,12 @@ Extract a recipe from one of the supported sources, reconcile all evidence with 
 
 Use the Apify MCP tools (`mcp__rednote__*`).
 
-1. **Run the scraper** with the tool whose name contains `rednote-note-detail-scraper` (or use `mcp__rednote__call-actor`). Input:
+1. **Run the scraper** with the `mcp__rednote__zen-studio--rednote-note-detail-scraper` tool (the dedicated RedNote scraper tool). Input:
    - `noteUrls: [<the share link or note URL>]` (required)
    - `downloadSubtitles: true` — get the SRT subtitles when they exist
    - `downloadVideos: true` — need the video file when the description is insufficient
    - `videoQuality: "highest"` (if the field exists)
-   - `downloadImages: false`, `downloadCovers: false` — not needed for recipe extraction
+   - `downloadImages: false`, `downloadCovers: false` — never request them: the free Apify plan does not save media files. The full-resolution cover comes from the dataset item's first image, `images[0].url_original`.
    - If the call returns while the run is still `RUNNING`, poll `mcp__rednote__get-actor-run` (with the run id) until it is `SUCCEEDED`, then read results with `mcp__rednote__get-dataset-items` (using the `datasetId` from the run).
 2. **Collect evidence** from the dataset item(s): `title`, `desc` (description), the SRT subtitles (a text field or a file URL), and the video download URL (fields such as `videoDownloadUrl`, `videoUrl`, `video`). If the SRT arrives as a URL, download it with `recipe_download_media` (auth `auto`).
 3. **Decide the pipeline** (your judgment, in this order):
@@ -29,7 +29,9 @@ Use the Apify MCP tools (`mcp__rednote__*`).
 
 ### 2. Recipe web page (non-RedNote)
 
-- Fetch the page with the built-in `web_fetch` tool. Extract title, ingredients, steps, notes, servings and times from the page text.
+- Fetch the page text with `recipe_fetch_web_text` (Apify rag-web-browser — paid but cheap, ~$0.0025/page, intended usage). It saves clean markdown to the plugin temp folder and returns the file path with a short preview.
+- Read the saved markdown file with the `read` tool (use `offset`/`limit` for long pages) and extract title, ingredients, steps, notes, servings and times from its text.
+- **Fail fast**: if the tool throws (Apify error, quota, timeouts), report the error to the user — do NOT improvise alternative fetch methods (no AMP guesses, no other Apify actors, no silent retries).
 - No media processing. Languages supported: Chinese, English, French, and other common languages — always keep the source language.
 
 ### 3. Pasted text / local file
@@ -73,6 +75,17 @@ Apply to every temperature mentioned in the directions and notes:
 - **Gas marks** are left exactly as written — do not convert them.
 - Never invent temperatures, and never apply conversions to non-temperature numbers (quantities, timers).
 
+## Photo selection
+
+After reconciliation and BEFORE saving the YAML, offer the user a photo (the photo is optional):
+
+- **Text source** — skip entirely: no search, no question.
+- **RedNote video** — candidates are the note's cover (download `images[0].url_original` from the dataset item; never set `downloadCovers`) plus, when the video was already downloaded for ASR/OCR, the best frames: run `recipe_extract_frames` with `intervalSec: 1` (videos up to 2 min) or `2` (longer), then include the frames as candidates. When the video was not downloaded (description was complete), offer the cover alone.
+- **Web recipe** — call `recipe_collect_web_photos(url)` to harvest the page's dish photos (each candidate carries a structural digest: alt text, headings, link targets, container classes, position).
+- **Prepare** — pass every candidate path and its digest (same order) to `recipe_prepare_photo_candidates` (hint = the dish name). The vision model uses the digests plus the pixels to reject related-recipe cards, other dishes, author/branding photos, icons and screenshots, then ranks the rest, square-crops each with the model's chosen region, and resizes to at most 1600 px; take the top 4.
+- **Present** — if the `ask_user_choice` tool is available, call it with one question whose options are the prepared candidates as image options, in prepared order: each `{ "label": "Photo 1 (Recommended)", "image": { "path": "<absolute path>" } }`, followed by a final plain-text option `{ "label": "No photo" }`. Write the question text, the option labels, and the "No photo" label in the language you are using with the user. The Web GUI renders a photo selection card with zoomable thumbnails. If `ask_user_choice` is not available, fall back to a numbered inline gallery in the chat message plus `ask_user_question` with "Photo 1 (Recommended)"…"Photo 4" and "No photo" — again in the conversation's language. A skipped answer means no photo in both cases.
+- **Save** — if a photo was chosen, pass its absolute path as `photoPath` to `recipe_write_paprika_yaml`; the tool base64-encodes it into the `photo:` field. Write the YAML only after the choice, then delete the temp candidate files.
+
 ## Save the YAML
 
 Call `recipe_write_paprika_yaml` with `recipeJson` being a JSON string of the canonical recipe:
@@ -85,7 +98,7 @@ Call `recipe_write_paprika_yaml` with `recipeJson` being a JSON string of the ca
 }
 ```
 
-The tool enforces the standard format and writes `<workspace>/recipes/<name>.yaml`: fixed field order, steps renumbered `1. 2. 3.` restarting at 1 in each section, step sections headed by `# Header` lines separated by a blank line, ingredient headers ending in `:` with a blank line before each section, notes as a numbered list (plain when single), and no difficulty, rating, nutritional_info, or categories fields. It never overwrites — a repeat save gets a `-2` suffix — and it returns the canonicalized recipe it wrote. Report the saved path and show a short recipe summary in chat. The user imports it in Paprika via **File → Import…**.
+The tool enforces the standard format and writes `<workspace>/recipes/<name>.yaml`: fixed field order, steps renumbered `1. 2. 3.` restarting at 1 in each section, step sections headed by `# Header` lines separated by a blank line, ingredient headers ending in `:` with a blank line before each section, notes as a numbered list (plain when single), no difficulty, rating, nutritional_info, or categories fields, and an optional `photo:` field carrying the chosen photo as base64. It never overwrites — a repeat save gets a `-2` suffix — and it returns the canonicalized recipe it wrote. Report the saved path and show a short recipe summary in chat. The user imports it in Paprika via **File → Import…**.
 
 ## Failure handling
 
