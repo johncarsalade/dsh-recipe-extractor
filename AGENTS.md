@@ -36,7 +36,8 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   but **never written**; collision → `-2`, `-3` suffixes; optional `photo:` via
   `photoPath` (base64, ≤2.5 MB).
 - **Secrets live in the DSH credential store** (`~/.dsh/.credentials.yaml`), never in
-  config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN`, `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`.
+  config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN`, `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`,
+  `RECIPE_EXTRACTOR_BROWSER_USE_API_KEY` (optional; dual units soft-skip without it).
 - **Fail fast** — no silent fallbacks. `recipe_fetch_web_text` throws on any Apify error
   and the skill reports it to the user without improvising alternatives.
 - **The rednote MCP row is deliberately narrow** (scraper actor only, no `actors`
@@ -44,6 +45,11 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   re-widening the row casually.
 - **Photo card language:** the agent writes the question and option labels in the
   language of the conversation.
+- **Dual units (web only)**: both systems always come from the site itself — never
+  converted by us. Gate: count only ingredient lines carrying metric/imperial units;
+  skip the Browser Use session when every counted line already shows both units.
+  Merge positionally, page-default system first (`500g (1.1 lb) beef mince`),
+  identical amounts stay single. Failures soft-skip with a reason in the summary.
 
 ## Tool inventory
 
@@ -53,8 +59,14 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   (base64 `input_audio`, format `wav`).
 - `recipe_ocr_frames` — OpenRouter `perceptron/perceptron-mk1`: judge contact sheets, then
   transcribe selected frames.
-- `recipe_fetch_web_text` — Apify `rag-web-browser` via Apify REST; saves markdown to
+- `recipe_fetch_web_text` — Apify `web-fetch` via Apify REST; saves markdown to
   `.recipe-extractor/web/<host-slug>.md` and returns path + preview. Fail-fast.
+- `recipe_browser_dual_units` — Browser Use Cloud API v4: the agent finds the unit toggle,
+  captures before/after ingredient lists (structured output), the tool validates lightly
+  (both lists non-empty, ≥1 amount difference) and **soft-skips** with a `reason` on
+  missing key / no toggle / API errors / timeout / validation failure. Pairing and
+  consolidation of the two lists is the MAIN AGENT's job (ground truth = the fetched
+  recipe text). Web recipes only.
 - `recipe_collect_web_photos` — raw-HTML harvest (og:image, schema.org, `<img>`) with
   structural digests per candidate; URL canonicalization + dHash dedup.
 - `recipe_prepare_photo_candidates` — vision ranking with digest-based rejection of
@@ -93,4 +105,6 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 `tempDir` .recipe-extractor · `outputDir` recipes · `frameIntervalSec` 3 · `maxFrames` 60 ·
 `maxSheets` 3 · `maxOcrFrames` 12 · `maxAudioSeconds` 600 · `photoMaxSize` 1600 ·
 `photoMaxCount` 4 · `photoQuality` 3 · `ffmpegPath` ffmpeg · `ffprobePath` ffprobe ·
-`frameScale` 1280 · `sheetScale` 480.
+`frameScale` 1280 · `sheetScale` 480 · `browserUseBaseUrl` https://api.browser-use.com ·
+`browserUseModel` bu-4.0-mini · `browserUseReasoning` low · `browserUseMaxWaitSec` 240 ·
+`browserUseEnabled` true.

@@ -42,6 +42,11 @@ const DEFAULTS = {
   photoMaxSize: 1600,
   photoMaxCount: 4,
   photoQuality: 3,
+  browserUseBaseUrl: 'https://api.browser-use.com',
+  browserUseModel: 'bu-4.0-mini',
+  browserUseReasoning: 'low',
+  browserUseMaxWaitSec: 240,
+  browserUseEnabled: true,
 }
 
 function configOf(raw = {}) {
@@ -800,7 +805,7 @@ export function apply(ctx, rawConfig = {}) {
   tools.push({
     name: 'recipe_fetch_web_text',
     description:
-      'Fetch a recipe web page as clean markdown through the Apify rag-web-browser actor (paid, ~$0.0025 per page — intended usage). '
+      'Fetch a recipe web page as clean markdown through the Apify web-fetch actor (paid, per fetched page — intended usage). '
       + 'Saves the markdown to a .md file in the plugin temp folder and returns the file path with a short preview. '
       + 'Fails fast: on any Apify error this tool throws with the run details; report the error to the user, do not improvise alternative fetch methods.',
     parameters: {
@@ -827,16 +832,10 @@ export function apply(ctx, rawConfig = {}) {
       const url = String(args.url)
       if (!/^https?:\/\//i.test(url)) throw new Error('url must start with http(s)://')
       const parsed = new URL(url)
-      const { runId, items } = await runActor('apify~rag-web-browser', {
-        query: url,
-        outputFormats: ['markdown'],
-        requestTimeoutSecs: 60,
-        htmlTransformer: 'readable text',
-        removeCookieWarnings: false,
-      }, exec)
+      const { runId, items } = await runActor('apify~web-fetch', { url }, exec)
       const item = items[0] ?? {}
       const markdown = typeof item.markdown === 'string' ? item.markdown : ''
-      if (!markdown) throw new Error(`Apify rag-web-browser run ${runId} returned no markdown for ${url}`)
+      if (!markdown) throw new Error(`Apify web-fetch run ${runId} returned no markdown for ${url}`)
       const slug = sanitizeFilename(`${parsed.hostname}-${path.basename(parsed.pathname).replace(/\.[^.]+$/, '') || 'page'}`) || 'page'
       const dir = path.join(await resolveOut(exec, cfg.tempDir), 'web')
       await fsp.mkdir(dir, { recursive: true })
@@ -846,10 +845,194 @@ export function apply(ctx, rawConfig = {}) {
       return {
         path: file,
         title: typeof item.metadata?.title === 'string' ? item.metadata.title : '',
-        sourceUrl: typeof item.metadata?.url === 'string' ? item.metadata.url : url,
+        sourceUrl: typeof item.metadata?.canonicalUrl === 'string'
+          ? item.metadata.canonicalUrl
+          : (typeof item.fetch?.loadedUrl === 'string' ? item.fetch.loadedUrl : url),
         runId,
         chars: markdown.length,
         preview,
+      }
+    },
+  })
+
+  tools.push({
+    name: 'recipe_browser_dual_units',
+    description:
+      'Get both unit systems for a recipe page via Browser Use (paid, ~cents per use): a cloud browser agent finds the unit toggle, '
+      + 'captures the ingredient list in the default system, clicks the toggle, and captures the new list. '
+      + 'Returns found=false with a reason when the page has no toggle, the key is missing, the run fails or times out, or validation '
+      + 'fails — the caller should then keep the single-system ingredients.',
+    parameters: {
+      url: { type: 'string', required: true, description: 'HTTP(S) URL of the recipe page.' },
+    },
+    output: {
+      schema: outputSchema({
+        found: 'boolean',
+        defaultSystem: 'string',
+        toggledSystem: 'string',
+        ingredientsDefault: { type: 'array', items: { type: 'string' } },
+        ingredientsToggled: { type: 'array', items: { type: 'string' } },
+        runId: 'string',
+        costUsd: 'string',
+        reason: 'string',
+        message: 'string',
+      }, ['found']),
+      render: (_args, value) => textBlock(
+        value.found
+          ? `dual units captured (${value.defaultSystem} -> ${value.toggledSystem}): Browser Use run ${value.runId}, cost $${value.costUsd}\n\n`
+            + `--- ${value.defaultSystem} ---\n${value.ingredientsDefault.join('\n')}\n\n`
+            + `--- ${value.toggledSystem} ---\n${value.ingredientsToggled.join('\n')}`
+          : `dual units skipped: ${value.reason}${value.message ? ` — ${value.message}` : ''}`,
+      ),
+    },
+    timeoutMs: 300000,
+    async execute(args, exec) {
+      const url = String(args.url)
+      if (!/^https?:\/\//i.test(url)) throw new Error('url must start with http(s)://')
+
+      const skip = (reason, message = '') => ({
+        found: false,
+        defaultSystem: '',
+        toggledSystem: '',
+        ingredientsDefault: [],
+        ingredientsToggled: [],
+        runId: '',
+        costUsd: '',
+        reason,
+        message,
+      })
+
+      if (cfg.browserUseEnabled === false) return skip('disabled', 'browserUseEnabled is false in the plugin config')
+      const key = await credential('RECIPE_EXTRACTOR_BROWSER_USE_API_KEY')
+      if (!key) return skip('missing-key', 'add RECIPE_EXTRACTOR_BROWSER_USE_API_KEY to the DSH credential store')
+
+      const buFetch = async (path, init = {}, withSignal = true) => {
+        return fetch(`${cfg.browserUseBaseUrl}/api/v4/${path}`, {
+          ...init,
+          headers: {
+            'X-Browser-Use-API-Key': key,
+            'Content-Type': 'application/json',
+            ...(init.headers ?? {}),
+          },
+          ...(withSignal ? { signal: exec.signal } : {}),
+        })
+      }
+
+      const task =
+        `Open this recipe page: ${url}\n`
+        + 'Then do the following:\n'
+        + '1. Find the ingredient list. Scroll through the ENTIRE list so no part is lazy-loaded or skipped, then capture it EXACTLY as displayed: one string per ingredient line including its quantity and unit, preserving every section header and the order.\n'
+        + '2. Record the unit system currently shown (metric or imperial).\n'
+        + '3. Find the unit-system toggle/switcher on the page (e.g. buttons labeled Metric/Imperial or US Customary). If the page has NO such control, set found=false and return empty lists.\n'
+        + '4. Click the toggle to switch to the other unit system and wait for the ingredient list to update.\n'
+        + '5. Scroll through the list again and capture it EXACTLY as displayed, same rules as step 1, and record the new unit system.\n'
+        + 'Return via the structured output: ingredientsDefault is the list before the toggle, ingredientsToggled is the list after. Copy quantities and units verbatim; do not convert or invent values.'
+      const outputSchema = {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          found: { type: 'boolean', description: 'false when the page has no unit toggle' },
+          defaultSystem: { type: 'string', description: 'unit system shown before the toggle (metric or imperial)' },
+          toggledSystem: { type: 'string', description: 'unit system shown after the toggle' },
+          ingredientsDefault: { type: 'array', items: { type: 'string' }, description: 'ingredient lines before the toggle' },
+          ingredientsToggled: { type: 'array', items: { type: 'string' }, description: 'ingredient lines after the toggle' },
+        },
+        required: ['found', 'defaultSystem', 'toggledSystem', 'ingredientsDefault', 'ingredientsToggled'],
+      }
+
+      const startRes = await buFetch('runs', {
+        method: 'POST',
+        body: JSON.stringify({
+          task,
+          outputSchema,
+          model: cfg.browserUseModel,
+          modelParams: { reasoning: { effort: cfg.browserUseReasoning } },
+        }),
+      })
+      if (startRes.status === 402) {
+        const detail = await startRes.json().catch(() => ({}))
+        const message = typeof detail?.detail === 'string' ? detail.detail : String(detail?.detail?.message ?? 'no credits available')
+        return skip('credits', message)
+      }
+      if (startRes.status === 401 || startRes.status === 403) {
+        return skip('auth', `Browser Use rejected the API key (HTTP ${startRes.status})`)
+      }
+      if (!startRes.ok) return skip('api-error', `run creation failed (HTTP ${startRes.status})`)
+      const created = await startRes.json().catch(() => ({}))
+      const runId = created?.id
+      if (!runId) return skip('api-error', 'run creation returned no run id')
+
+      const cancelBestEffort = async () => {
+        await buFetch(`runs/${runId}/cancel`, { method: 'POST' }, false).catch(() => {})
+      }
+
+      const maxWaitMs = (Number(cfg.browserUseMaxWaitSec) || 240) * 1000
+      const deadline = Date.now() + maxWaitMs
+      let status = ''
+      try {
+        for (;;) {
+          if (exec.signal && exec.signal.aborted) {
+            await cancelBestEffort()
+            return skip('cancelled', 'the tool call was aborted; the Browser Use run was cancelled')
+          }
+          if (Date.now() > deadline) {
+            await cancelBestEffort()
+            return skip('timeout', `the Browser Use run did not finish within ${Math.round(maxWaitMs / 1000)}s and was cancelled`)
+          }
+          const stRes = await buFetch(`runs/${runId}/status`)
+          if (stRes.status === 429 || stRes.status === 409) {
+            const retryAfter = Number.parseInt(stRes.headers.get('retry-after') ?? '', 10)
+            await new Promise((resolve) => setTimeout(resolve, Number.isFinite(retryAfter) ? retryAfter * 1000 : 3000))
+            continue
+          }
+          if (!stRes.ok) return skip('api-error', `status poll failed (HTTP ${stRes.status})`)
+          status = (await stRes.json().catch(() => ({})))?.status ?? ''
+          if (['completed', 'failed', 'cancelled'].includes(status)) break
+          await new Promise((resolve) => setTimeout(resolve, 3000))
+        }
+      } catch (error) {
+        if (exec.signal && exec.signal.aborted) {
+          await cancelBestEffort()
+          return skip('cancelled', 'the tool call was aborted; the Browser Use run was cancelled')
+        }
+        return skip('api-error', String(error?.message ?? error))
+      }
+
+      if (status !== 'completed') {
+        const summary = await buFetch(`runs/${runId}`).then((r) => r.json()).catch(() => ({}))
+        return { ...skip(`run-${status}`, typeof summary?.error === 'string' ? summary.error : ''), runId, costUsd: typeof summary?.totalCostUsd === 'string' ? summary.totalCostUsd : '' }
+      }
+      const summary = await buFetch(`runs/${runId}`).then((r) => r.json()).catch(() => ({}))
+      const out = summary?.output ?? {}
+      const costUsd = typeof summary?.totalCostUsd === 'string' ? summary.totalCostUsd : ''
+
+      if (out.found !== true) return { ...skip('no-toggle'), runId, costUsd }
+
+      const dflt = Array.isArray(out.ingredientsDefault) ? out.ingredientsDefault.map(String) : []
+      const toggled = Array.isArray(out.ingredientsToggled) ? out.ingredientsToggled.map(String) : []
+      if (dflt.length === 0 || toggled.length === 0) {
+        return { ...skip('validation-failed', 'the agent returned empty ingredient lists'), runId, costUsd }
+      }
+
+      // Light validation per the user's rule: both lists non-empty and at least some
+      // amounts differ. Pairing/consolidation is the main agent's job (it has the
+      // recipe text as ground truth and handles duplicated ingredients by position).
+      const anyChange = dflt.some((line, i) => {
+        const other = toggled[i]
+        return other === undefined || line.trim() !== other.trim()
+      })
+      if (!anyChange) return { ...skip('no-change', 'the toggle did not change any ingredient amounts'), runId, costUsd }
+
+      return {
+        found: true,
+        defaultSystem: typeof out.defaultSystem === 'string' ? out.defaultSystem : '',
+        toggledSystem: typeof out.toggledSystem === 'string' ? out.toggledSystem : '',
+        ingredientsDefault: dflt,
+        ingredientsToggled: toggled,
+        runId,
+        costUsd,
+        reason: '',
+        message: '',
       }
     },
   })

@@ -29,9 +29,12 @@ Use the Apify MCP tools (`mcp__rednote__*`).
 
 ### 2. Recipe web page (non-RedNote)
 
-- Fetch the page text with `recipe_fetch_web_text` (Apify rag-web-browser — paid but cheap, ~$0.0025/page, intended usage). It saves clean markdown to the plugin temp folder and returns the file path with a short preview.
+- Fetch the page text with `recipe_fetch_web_text` (Apify web-fetch — paid per fetched page, intended usage). It saves clean markdown to the plugin temp folder and returns the file path with a short preview.
 - Read the saved markdown file with the `read` tool (use `offset`/`limit` for long pages) and extract title, ingredients, steps, notes, servings and times from its text.
-- **Fail fast**: if the tool throws (Apify error, quota, timeouts), report the error to the user — do NOT improvise alternative fetch methods (no AMP guesses, no other Apify actors, no silent retries).
+- **Dual units (web only)**: look at the ingredient lines. Count only lines that carry a metric or imperial unit (g, ml, l, kg, cups, tbsp, tsp, oz, lb…); unit-less lines ("a pinch", "1 clove garlic") do not count. If EVERY counted line already shows both units — or no line carries units — skip this step. Otherwise call `recipe_browser_dual_units(url)` IN PARALLEL with `recipe_collect_web_photos`.
+  - `found: true` → merge the two lists positionally: each line becomes `page-default amount (toggled amount) name` (e.g. `500g (1.1 lb) beef mince`), page-default system first; lines whose amounts are identical in both systems stay single-unit; preserve section headers and blank lines.
+  - `found: false` → keep the single-system ingredients; mention the skip reason (`missing-key`, `no-toggle`, `timeout`, `validation-failed`, …) in the final summary. Never convert units yourself — only the site's own numbers are used.
+- **Fail fast**: if `recipe_fetch_web_text` throws (Apify error, quota, timeouts), report the error to the user — do NOT improvise alternative fetch methods (no AMP guesses, no other Apify actors, no silent retries).
 - No media processing. Languages supported: Chinese, English, French, and other common languages — always keep the source language.
 
 ### 3. Pasted text / local file
