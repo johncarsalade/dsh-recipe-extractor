@@ -67,6 +67,15 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   missing key / no toggle / API errors / timeout / validation failure. Pairing and
   consolidation of the two lists is the MAIN AGENT's job (ground truth = the fetched
   recipe text). Web recipes only.
+- `recipe_fill_metric_units` — computes gram weights for exclusively-imperial
+  ingredient lines from `data/units.json` + `data/ingredient-density.json` (ExactCup,
+  CC BY 4.0 — keep the license block and README attribution). Volume lines via density,
+  oz/lb exact; conservative name matching (line must contain the full table name/alias;
+  longest wins; bare "flour" with only generic modifiers maps to all-purpose;
+  butter sticks = 115 g each, applied only to plain butter — non-plain qualifiers
+  (peanut, almond, cocoa, vegan, shea…) are blocked); metric/hdr/unmatched lines are never altered. **Liquids** always get the
+  metric pair (g + ml): metric-only liquid lines get the missing side derived from the
+  site's own metric value (site-first anchor), imperial liquid lines get both computed.
 - `recipe_collect_web_photos` — raw-HTML harvest (og:image, schema.org, `<img>`) with
   structural digests per candidate; URL canonicalization + dHash dedup.
 - `recipe_prepare_photo_candidates` — vision ranking with digest-based rejection of

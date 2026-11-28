@@ -15,7 +15,8 @@
     "AGENTS.md",
     "README.md",
     "locale/*.json",
-    "icon.png"
+    "icon.png",
+    "data/*.json"
   ],
   "dsh": {
     "bundle": {

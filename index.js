@@ -1038,6 +1038,308 @@ export function apply(ctx, rawConfig = {}) {
   })
 
   tools.push({
+    name: 'recipe_fill_metric_units',
+    description:
+      'Fill in missing metric units (grams, and millilitres for liquids) for ingredient lines, using the bundled ExactCup density tables. '
+      + 'Volume lines (cup/tbsp/tsp/fl oz) get grams from density when the ingredient is in the table; weight lines (oz/lb) get exact grams; '
+      + 'butter sticks convert at 115 g per stick (only when the ingredient is butter). '
+      + 'Liquids always get the full metric pair (grams AND millilitres): metric-only liquid lines get their missing metric side computed from '
+      + 'the site\'s own metric value (site-first), imperial liquid lines get both computed. Non-liquid metric lines, group headers, and '
+      + 'unmatchable ingredients are left alone. Returns per-line results with a merged suggestion; the caller decides the final wording.',
+    parameters: {
+      ingredients: { type: 'array', items: { type: 'string' }, required: true, description: 'Ingredient lines to check, e.g. "1 cup all-purpose flour", "8 oz mozzarella", "250 ml milk".' },
+      cupSystem: { type: 'string', enum: ['us', 'metric', 'australian'], description: 'How to interpret "cup" and "tbsp": us (default), metric (European 250 ml cup), australian (250 ml cup, 20 ml tbsp).' },
+    },
+    output: {
+      schema: outputSchema({
+        computed: 'number',
+        results: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              line: { type: 'string' },
+              matched: { type: 'boolean' },
+              reason: { type: 'string' },
+              merged: { type: 'string' },
+              computedText: { type: 'string' },
+              gramsMin: { type: 'number' },
+              gramsMax: { type: 'number' },
+              mlMin: { type: 'number' },
+              mlMax: { type: 'number' },
+            },
+            required: ['line', 'matched'],
+          },
+        },
+      }, ['computed', 'results']),
+      render: (_args, value) => textBlock(
+        `computed metric weights for ${value.computed} line(s)\n\n`
+        + value.results.map((r) => (r.matched ? `✓ ${r.merged}` : `· ${r.line}${r.reason ? `  [${r.reason}]` : ''}`)).join('\n'),
+      ),
+    },
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      const lines = Array.isArray(args.ingredients) ? args.ingredients.map(String) : []
+      if (lines.length === 0) throw new Error('ingredients must be a non-empty array')
+      const cupSystem = ['metric', 'australian'].includes(args.cupSystem) ? args.cupSystem : 'us'
+
+      let unitsData
+      let densityTable
+      try {
+        unitsData = JSON.parse(readFileSync(new URL('./data/units.json', import.meta.url), 'utf8'))
+        densityTable = JSON.parse(readFileSync(new URL('./data/ingredient-density.json', import.meta.url), 'utf8'))
+      } catch (error) {
+        throw new Error(`cannot read bundled density data: ${error.message}`)
+      }
+      const volumeMl = unitsData.volume_ml ?? {}
+      const weightGrams = unitsData.weight_grams ?? {}
+      if (cupSystem === 'australian') volumeMl.australian_teaspoon = 5 // AU tsp = 5 ml, absent from the table
+      const entries = (Array.isArray(densityTable) ? densityTable : []).map((e) => ({
+        slug: String(e.slug ?? ''),
+        names: [e.name, ...(Array.isArray(e.aliases) ? e.aliases : [])].map((n) => String(n).toLowerCase()),
+        gramsPerUsCup: Number(e.grams_per_us_cup),
+      })).filter((e) => e.gramsPerUsCup > 0)
+
+      // Conservative matching: the line's text must contain the full table name/alias;
+      // the longest matched token wins, so "sugar" alone matches nothing.
+      // Normalization collapses hyphenation/apostrophes/whitespace so "all purpose
+      // flour" matches "All-Purpose Flour" without risking cross-word false positives.
+      // Bare "flour" (optionally with generic modifiers like "sifted") = all-purpose.
+      const FLOUR_MODIFIERS = new Set(['sifted', 'plus', 'extra', 'for', 'dusting', 'approximately', 'approx', 'about', 'divided'])
+      const allPurposeEntry = entries.find((e) => e.slug === 'all-purpose-flour') ?? null
+      const normalizeName = (s) => String(s).toLowerCase()
+        .replace(/[’']/g, '')
+        .replace(/[-–—/]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      const densityOf = (name) => {
+        const target = normalizeName(name)
+        let best = null
+        for (const entry of entries) {
+          for (const alias of entry.names) {
+            const normAlias = normalizeName(alias)
+            if (target.includes(normAlias) && (best === null || normAlias.length > best.len)) best = { entry, len: normAlias.length }
+          }
+        }
+        if (best === null && allPurposeEntry !== null) {
+          const words = target.split(/\s+/).map((w) => w.replace(/[.,;:]+$/, ''))
+          const qualifiers = words.filter((w) => w !== 'flour' && !FLOUR_MODIFIERS.has(w))
+          if (words.includes('flour') && qualifiers.length === 0) best = { entry: allPurposeEntry, len: 5 }
+        }
+        return best === null ? null : best.entry
+      }
+
+      // kind: 'metric-volume' | 'metric-weight' | 'volume' (imperial) | 'weight' (imperial)
+      const unitInfoFor = (word) => {
+        const u = String(word).toLowerCase()
+        if (u === 'ml' || u === 'milliliter' || u === 'milliliters' || u === 'millilitre' || u === 'millilitres') return { kind: 'metric-volume', key: 'milliliter' }
+        if (u === 'l' || u === 'liter' || u === 'liters' || u === 'litre' || u === 'litres') return { kind: 'metric-volume', key: 'liter' }
+        if (u === 'cl' || u === 'centiliter' || u === 'centiliters' || u === 'centilitre' || u === 'centilitres') return { kind: 'metric-volume', key: 'centiliter' }
+        if (u === 'g' || u === 'gram' || u === 'grams') return { kind: 'metric-weight', key: 'gram' }
+        if (u === 'kg' || u === 'kilogram' || u === 'kilograms' || u === 'kilo' || u === 'kilos') return { kind: 'metric-weight', key: 'kilogram' }
+        if (u === 'cup' || u === 'cups') return { kind: 'volume', key: cupSystem === 'us' ? 'us_cup' : 'metric_cup' }
+        if (u === 'tablespoon' || u === 'tablespoons' || u === 'tbsp' || u === 'tbs') {
+          return { kind: 'volume', key: cupSystem === 'australian' ? 'australian_tablespoon' : 'us_tablespoon' }
+        }
+        if (u === 'teaspoon' || u === 'teaspoons' || u === 'tsp') {
+          return { kind: 'volume', key: cupSystem === 'australian' ? 'australian_teaspoon' : 'us_teaspoon' }
+        }
+        if (u === 'fluid ounce' || u === 'fluid ounces' || u === 'fl oz' || u === 'fl. oz' || u === 'floz') return { kind: 'volume', key: 'us_fluid_ounce' }
+        if (u === 'ounce' || u === 'ounces' || u === 'oz') return { kind: 'weight', key: 'ounce' }
+        if (u === 'pound' || u === 'pounds' || u === 'lb' || u === 'lbs') return { kind: 'weight', key: 'pound' }
+        if (u === 'stick' || u === 'sticks') return { kind: 'weight', key: 'stick' }
+        if (u === 'pint' || u === 'pints' || u === 'pt') return { kind: 'volume', key: 'us_pint' }
+        if (u === 'quart' || u === 'quarts' || u === 'qt') return { kind: 'volume', key: 'us_quart' }
+        if (u === 'gallon' || u === 'gallons' || u === 'gal') return { kind: 'volume', key: 'us_gallon' }
+        return null
+      }
+
+      // Qualifier words that make "X butter" something other than plain butter
+      // (the table already wins for peanut/almond/sesame/buttermilk via longest match).
+      const NON_PLAIN_BUTTER_QUALIFIERS = new Set(['peanut', 'almond', 'cashew', 'cocoa', 'cacao', 'shea', 'sesame', 'vegan', 'plant', 'coconut', 'apple', 'sunflower', 'pumpkin', 'seed'])
+      const isPlainButter = (name) => {
+        const norm = normalizeName(name)
+        const prev = norm.match(/(?:^|\s)([a-z0-9]+)\s+butter\b/i)
+        return prev === null || !NON_PLAIN_BUTTER_QUALIFIERS.has(prev[1].toLowerCase())
+      }
+
+      const results = []
+      let computed = 0
+      const fmtPair = (lo, hi) => (lo === hi ? String(lo) : `${lo}-${hi}`)
+
+      // Scan the whole line for a metric anchor: a number+metric-unit pair anywhere
+      // (the site's own published metric value, e.g. "550 ml" in "2⅓ cups (550 ml) milk").
+      const scanAnchor = (line, re) => {
+        const m = line.match(re)
+        if (m === null) return null
+        const parts = m[1].trim().split(/\s*(?:-|–|—|x|×|to)\s*/i).map(amountValue)
+        if (parts.some((v) => v === null)) return null
+        return { min: Math.min(...parts), max: Math.max(...parts) }
+      }
+      const anchorVolRe = /((?:[0-9¼½¾⅓⅔⅛⅜⅝⅞.,/\-–—]|\s)+?)(?:ml|milliliters?|millilitres?|cl|centiliters?|centilitres?|\bl\b|liters?|litres?)\b/i
+      const anchorWtRe = /((?:[0-9¼½¾⅓⅔⅛⅜⅝⅞.,/\-–—]|\s)+?)\s*(?:g|grams?|kg|kilograms?|kilos?)\b/i
+
+      const stripMetricParen = (name) => String(name).replace(/\([^()]*\b(?:ml|milliliters?|millilitres?|cl|centiliters?|centilitres?|g|grams?|kg|kilograms?|kilos?)\b[^()]*\)/g, '').replace(/\s+/g, ' ').trim()
+      const imperialParen = (name) => {
+        const m = String(name).match(/\(([^()]*\b(?:cups?|tbsp|tsp|tablespoons?|teaspoons?|oz|lb|ounces?|pounds?)\b[^()]*)\)/)
+        return m === null ? null : { text: m[1], outer: m[0] }
+      }
+
+      for (const line of lines) {
+        const skip = (reason) => results.push({ line, matched: false, reason })
+        const lead = line.match(/^((?:[0-9¼½¾⅓⅔⅛⅜⅝⅞.,\-–—]|\s)+)/)
+        if (lead === null || lead[1].trim() === '') { skip('no-amount'); continue }
+        const amountText = lead[1].trim()
+        const rest = line.slice(lead[0].length).trim()
+        let unitWord = ''
+        let name = rest
+        const unitMatch = rest.match(/^(pounds?|lbs?|kilograms?|kilos?|milliliters?|millilitres?|tablespoons?|teaspoons?|centiliters?|centilitres?|fluid ounces?|gallons?|ounces?|liters?|litres?|quarts?|pints?|grams?|sticks?|fl\.?\s?oz|floz|tbsp|tbs|tsp|cups?|kg|oz|lb|pt|qt|gal|ml|cl|g|l)\b\s*/i)
+        if (unitMatch !== null) {
+          unitWord = unitMatch[1]
+          name = rest.slice(unitMatch[0].length).trim()
+        }
+        const unitInfo = unitWord === '' ? null : unitInfoFor(unitWord)
+        if (unitInfo === null) { skip('no-unit'); continue }
+
+        const rangeParts = amountText.split(/\s*(?:-|–|—|x|×|to)\s*/i)
+        const values = rangeParts.map(amountValue)
+        if (values.some((v) => v === null)) { skip('no-amount'); continue }
+        const min = Math.min(...values)
+        const max = Math.max(...values)
+
+        const entry = name === '' ? null : densityOf(name)
+        const isLiquid = entry !== null && LIQUID_SLUGS.has(entry.slug)
+        if (name === '') { skip('no-name'); continue }
+
+        const anchorVol = scanAnchor(line, anchorVolRe)
+        const anchorWt = scanAnchor(line, anchorWtRe)
+        const hasMetricPrimary = unitInfo.kind === 'metric-volume' || unitInfo.kind === 'metric-weight'
+        const metricVolKnown = anchorVol !== null || (hasMetricPrimary && unitInfo.kind === 'metric-volume')
+        const metricWtKnown = anchorWt !== null || (hasMetricPrimary && unitInfo.kind === 'metric-weight')
+
+        // Non-liquids: only exclusively-imperial lines are converted; any metric side → untouched.
+        if (!isLiquid) {
+          if (hasMetricPrimary || anchorVol !== null || anchorWt !== null) { skip('metric-non-liquid'); continue }
+          if (unitInfo.kind === 'volume') {
+            // Needs a density match.
+            if (entry === null) { skip('no-density-match'); continue }
+            const mlFactor = volumeMl[unitInfo.key]
+            if (mlFactor === undefined) { skip('no-unit'); continue }
+            const gPerMl = entry.gramsPerUsCup / 236.5882365
+            const gramsMin = Math.round(min * mlFactor * gPerMl)
+            const gramsMax = Math.round(max * mlFactor * gPerMl)
+            const computedText = `${fmtPair(gramsMin, gramsMax)} g`
+            const merged = `${amountText} ${unitWord} (${computedText}) ${name}`.replace(/\s+/g, ' ').trim()
+            computed += 1
+            results.push({ line, matched: true, merged, computedText, gramsMin, gramsMax })
+            continue
+          }
+          // imperial weight: exact conversion; a "stick" is 115 g and only applies to plain butter
+          if (unitInfo.key === 'stick' && !(entry?.slug === 'butter' && isPlainButter(name))) { skip('stick-non-butter'); continue }
+          const factor = unitInfo.key === 'stick' ? 115 : weightGrams[unitInfo.key]
+          if (factor === undefined) { skip('no-unit'); continue }
+          const gramsMin = Math.round(min * factor)
+          const gramsMax = Math.round(max * factor)
+          const computedText = `${fmtPair(gramsMin, gramsMax)} g`
+          const merged = `${amountText} ${unitWord} (${computedText}) ${name}`.replace(/\s+/g, ' ').trim()
+          computed += 1
+          results.push({ line, matched: true, merged, computedText, gramsMin, gramsMax })
+          continue
+        }
+
+        // Liquids: the line must end up with BOTH metric sides.
+        if (metricVolKnown && metricWtKnown) { skip('both-present'); continue }
+        if (hasMetricPrimary || anchorVol !== null || anchorWt !== null) {
+          // A metric side exists: derive the missing one from it (site-first anchor).
+          const gPerMl = entry.gramsPerUsCup / 236.5882365
+          let gramsMin
+          let gramsMax
+          let mlMin
+          let mlMax
+          if (metricVolKnown) {
+            const vol = hasMetricPrimary && unitInfo.kind === 'metric-volume'
+              ? { min, max }
+              : anchorVol
+            const mlFactor = hasMetricPrimary ? (volumeMl[unitInfo.key] ?? (unitInfo.key === 'centiliter' ? 10 : NaN)) : 1
+            if (!Number.isFinite(mlFactor)) { skip('no-unit'); continue }
+            mlMin = Math.round(vol.min * mlFactor)
+            mlMax = Math.round(vol.max * mlFactor)
+            gramsMin = Math.round(vol.min * mlFactor * gPerMl)
+            gramsMax = Math.round(vol.max * mlFactor * gPerMl)
+          } else {
+            const wt = hasMetricPrimary && unitInfo.kind === 'metric-weight'
+              ? { min, max }
+              : anchorWt
+            const gFactor = hasMetricPrimary ? (weightGrams[unitInfo.key] ?? NaN) : 1
+            if (!Number.isFinite(gFactor)) { skip('no-unit'); continue }
+            gramsMin = Math.round(wt.min * gFactor)
+            gramsMax = Math.round(wt.max * gFactor)
+            mlMin = Math.round((wt.min * gFactor) / gPerMl)
+            mlMax = Math.round((wt.max * gFactor) / gPerMl)
+          }
+          const gramsOnly = `${fmtPair(gramsMin, gramsMax)} g`
+          const mlOnly = `${fmtPair(mlMin, mlMax)} ml`
+          const fullPair = `${gramsOnly} / ${mlOnly}`
+          let computedText
+          let merged
+          if (hasMetricPrimary && unitInfo.kind === 'metric-volume') {
+            computedText = gramsOnly
+            const ip = imperialParen(name)
+            merged = ip === null
+              ? `${amountText} ${unitWord} (${gramsOnly}) ${name}`
+              : `${amountText} ${unitWord} (${gramsOnly} / ${ip.text}) ${stripMetricParen(name).replace(ip.outer, '').trim()}`
+          } else if (hasMetricPrimary && unitInfo.kind === 'metric-weight') {
+            computedText = mlOnly
+            const ip = imperialParen(name)
+            merged = ip === null
+              ? `${amountText} ${unitWord} (${mlOnly}) ${name}`
+              : `${amountText} ${unitWord} (${mlOnly} / ${ip.text}) ${stripMetricParen(name).replace(ip.outer, '').trim()}`
+          } else {
+            // Imperial primary with a site metric anchor somewhere in the line.
+            computedText = fullPair
+            merged = `${amountText} ${unitWord} (${fullPair}) ${stripMetricParen(name)}`
+          }
+          merged = merged.replace(/\s+/g, ' ').replace(/\s+\)/g, ')').trim()
+          computed += 1
+          const result = { line, matched: true, merged, computedText, gramsMin, gramsMax, mlMin, mlMax }
+          results.push(result)
+          continue
+        }
+
+        // Imperial primary, no site metric anywhere: compute both from the imperial amount.
+        let gramsMin
+        let gramsMax
+        let mlMin
+        let mlMax
+        if (unitInfo.kind === 'weight') {
+          if (unitInfo.key === 'stick' && !(entry?.slug === 'butter' && isPlainButter(name))) { skip('stick-non-butter'); continue }
+          const factor = unitInfo.key === 'stick' ? 115 : weightGrams[unitInfo.key]
+          if (factor === undefined) { skip('no-unit'); continue }
+          gramsMin = Math.round(min * factor)
+          gramsMax = Math.round(max * factor)
+          const gPerMl = entry.gramsPerUsCup / 236.5882365
+          mlMin = Math.round((min * factor) / gPerMl)
+          mlMax = Math.round((max * factor) / gPerMl)
+        } else {
+          const mlFactor = volumeMl[unitInfo.key]
+          if (mlFactor === undefined) { skip('no-unit'); continue }
+          const gPerMl = entry.gramsPerUsCup / 236.5882365
+          gramsMin = Math.round(min * mlFactor * gPerMl)
+          gramsMax = Math.round(max * mlFactor * gPerMl)
+          mlMin = Math.round(min * mlFactor)
+          mlMax = Math.round(max * mlFactor)
+        }
+        const computedText = `${fmtPair(gramsMin, gramsMax)} g / ${fmtPair(mlMin, mlMax)} ml`
+        const merged = `${amountText} ${unitWord} (${computedText}) ${name}`.replace(/\s+/g, ' ').trim()
+        computed += 1
+        const result = { line, matched: true, merged, computedText, gramsMin, gramsMax, mlMin, mlMax }
+        results.push(result)
+      }
+      return { computed, results }
+    },
+  })
+
+  tools.push({
     name: 'recipe_collect_web_photos',
     description:
       'Fetch a recipe web page, harvest candidate dish-photo image URLs (og:image, schema.org recipe images, and <img> tags), '
@@ -1541,4 +1843,28 @@ function readSkillSync() {
   } catch (error) {
     throw new Error(`cannot read SKILL.md: ${error.message}`)
   }
+}
+
+// ---- metric weight computation (ExactCup density tables) -----------------
+
+const FRACTION_VALUES = { '¼': 0.25, '½': 0.5, '¾': 0.75, '⅓': 1 / 3, '⅔': 2 / 3, '⅛': 0.125, '⅜': 0.375, '⅝': 0.625, '⅞': 0.875 }
+
+/** Pourable fluids: get both grams and millilitres when computed. Spoonable pastes get grams only. */
+const LIQUID_SLUGS = new Set([
+  'water', 'milk', 'buttermilk', 'heavy-cream', 'evaporated-milk', 'sweetened-condensed-milk',
+  'vegetable-oil', 'olive-oil', 'coconut-oil', 'honey', 'maple-syrup', 'corn-syrup',
+  'molasses', 'golden-syrup', 'agave-nectar',
+])
+
+/** Amount token → number, or null. Handles "2", "1/2", "2⅓", "⅓". */
+function amountValue(token) {
+  const t = String(token).trim().replace(/,/g, '.')
+  if (!t) return null
+  const mixed = t.match(/^(\d+(?:\.\d+)?)\s*([¼½¾⅓⅔⅛⅜⅝⅞])$/)
+  if (mixed) return Number(mixed[1]) + FRACTION_VALUES[mixed[2]]
+  const slash = t.match(/^(\d+(?:\.\d+)?)\/(\d+)$/)
+  if (slash) return Number(slash[1]) / Number(slash[2])
+  if (FRACTION_VALUES[t] !== undefined) return FRACTION_VALUES[t]
+  const n = Number.parseFloat(t)
+  return Number.isFinite(n) ? n : null
 }

@@ -34,6 +34,7 @@ Use the Apify MCP tools (`mcp__rednote__*`).
 - **Dual units (web only)**: look at the ingredient lines. Count only lines that carry a metric or imperial unit (g, ml, l, kg, cups, tbsp, tsp, oz, lb…); unit-less lines ("a pinch", "1 clove garlic") do not count. If EVERY counted line already shows both units — or no line carries units — skip this step. Otherwise call `recipe_browser_dual_units(url)` IN PARALLEL with `recipe_collect_web_photos`.
   - `found: true` → merge the two lists positionally: each line becomes `page-default amount (toggled amount) name` (e.g. `500g (1.1 lb) beef mince`), page-default system first; lines whose amounts are identical in both systems stay single-unit; preserve section headers and blank lines.
   - `found: false` → keep the single-system ingredients; mention the skip reason (`missing-key`, `no-toggle`, `timeout`, `validation-failed`, …) in the final summary. Never convert units yourself — only the site's own numbers are used.
+- **Metric weight fill-in**: after the dual-units step, call `recipe_fill_metric_units` with the ingredient lines (`cupSystem`: `australian` for Australian sites such as andy-cooks, `metric` for European sites, default `us`). It computes gram weights ONLY for lines using exclusively imperial measures — volume lines via the bundled density tables, oz/lb lines exactly — and leaves everything else alone. **Liquids get the full metric pair (grams AND millilitres):** a metric-only liquid line gets its missing metric side computed from the site's own metric value (site-first), e.g. `250 ml (254 g) milk` or `100 g (102 ml) heavy cream`; imperial liquid lines get both computed, e.g. `2⅓ cups (558 g / 550 ml) milk`. Never alter lines the tool did not match.
 - **Fail fast**: if `recipe_fetch_web_text` throws (Apify error, quota, timeouts), report the error to the user — do NOT improvise alternative fetch methods (no AMP guesses, no other Apify actors, no silent retries).
 - No media processing. Languages supported: Chinese, English, French, and other common languages — always keep the source language.
 
@@ -41,7 +42,7 @@ Use the Apify MCP tools (`mcp__rednote__*`).
 
 - Pasted text: use it directly.
 - Local file: read it with the `read` tool.
-- Same rule: keep the source language.
+- Same rule: keep the source language. If the ingredients use exclusively imperial measures, apply the same metric weight fill-in via `recipe_fill_metric_units` (see the web section).
 
 ## Reconciliation (you, the main agent)
 
