@@ -69,6 +69,18 @@ Merge every evidence channel into ONE canonical recipe.
 - Resolve inconsistencies: when ASR/OCR/SRT disagree on a quantity, pick the most reliable channel and mention the alternative in notes.
 - Do not translate, and do not convert units. Use ASCII digits and consistent spacing.
 
+## Casing
+
+Apply when writing the title and the section/group headers, always in the recipe's language, with the convention native to that language:
+
+- **Title (name) → title case:**
+  - English: capitalize all major words; lowercase articles, conjunctions, and short prepositions (a, an, the, and, but, or, for, nor, on, at, to, by, with, of) unless first or last: `jalapeno sauce` → `Jalapeño Sauce`, `beef pepper rice` → `Beef Pepper Rice`.
+  - French / Spanish / Italian / Portuguese: capitalize the first word and proper nouns only — no English-style major-word casing: `crêpes bretonnes` → `Crêpes bretonnes`.
+  - German: capitalize the first word and every noun, per German orthography: `wiener schnitzel` → `Wiener Schnitzel`.
+  - Chinese / Japanese / Korean: no case changes.
+  - Dual-language titles (`Original (English)`): case each side by its own language's convention; the English side always uses English title case: `Crêpes bretonnes (Breton Crêpes)`, `复刻胡椒厨房牛肉饭 (Beef Pepper Rice)`.
+- **Headers → sentence case** — ingredient group headers (ending with `:`) and directions section headers (`# …`): capitalize the first word only; keep proper nouns and note labels capitalized: `PASTA:` → `Pasta:`, `BÉCHAMEL:` → `Béchamel:`, `COOK THE RAGU` → `Cook the ragu`, `CHOOSE ONE JALAPEÑO (NOTE 1):` → `Choose one jalapeño (Note 1):`. In German headers, nouns stay capitalized per German orthography. CJK headers are unchanged.
+
 ## Temperature normalization
 
 Apply to every temperature mentioned in the directions and notes:

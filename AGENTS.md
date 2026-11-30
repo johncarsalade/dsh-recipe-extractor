@@ -45,6 +45,11 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   re-widening the row casually.
 - **Photo card language:** the agent writes the question and option labels in the
   language of the conversation.
+- **Casing**: recipe titles in title case per the language's native convention (English
+  major-word casing; French-style first word + proper nouns; German nouns; CJK unchanged;
+  dual titles case each side independently, English side always title case). Headers
+  (ingredient groups + `#` step sections) in sentence case with proper nouns and note
+  labels preserved.
 - **Dual units (web only)**: both systems always come from the site itself — never
   converted by us. Gate: count only ingredient lines carrying metric/imperial units;
   skip the Browser Use session when every counted line already shows both units.
