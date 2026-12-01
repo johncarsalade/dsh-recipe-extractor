@@ -44,7 +44,7 @@ Create a dedicated Apify token (you can scope it to the RedNote scraper actor) a
 | `recipe_asr_transcribe` | OpenRouter speech-to-text (`qwen/qwen3-asr-1.7b`). |
 | `recipe_ocr_frames` | OpenRouter vision OCR (`perceptron/perceptron-mk1`): judge frames, then transcribe. |
 | `recipe_fetch_web_text` | Fetch a web page via the Apify `web-fetch` actor (paid, per fetched page, intended) and save the markdown to the plugin temp folder; returns the file path and a short preview. Fails fast — no fallback. |
-| `recipe_browser_dual_units` | Get both unit systems for a web recipe via Browser Use (paid, ~cents per use): finds the toggle, captures before/after ingredient lists, validates, returns `found: false` with a reason on any failure (soft-skip). |
+| `recipe_browser_dual_units` | Get both unit systems for a web recipe via Browser Use (paid, ~cents per use): finds the toggle, captures before/after ingredient lists, validates, returns `found: false` with a reason on any failure (soft-skip). Runs on a direct connection by default; a blocked attempt retries once through the residential proxy. |
 | `recipe_fill_metric_units` | Compute gram weights for exclusively-imperial ingredient lines from the bundled ExactCup density tables (liquids also get ml; oz/lb exact); unmatched and metric lines are left alone. |
 | `recipe_collect_web_photos` | Harvest candidate dish-photo URLs from a recipe page (og:image, schema.org, `<img>`) with structural digests, download them, and dedup near-identical variants (URL canonicalization + perceptual hash). |
 | `recipe_prepare_photo_candidates` | Vision-ranked photo candidates: rejects related-recipe cards, branding, icons and other non-dish images (pixels + structural digests), then square crop (model-chosen region), 1600 px cap, JPEG. |
@@ -95,6 +95,7 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
     browserUseReasoning: low     # reasoning effort: low | medium | high | xhigh
     browserUseMaxWaitSec: 240    # max wait per Browser Use run (tool timeout 300s)
     browserUseEnabled: true      # set false to disable the dual-units feature
+    browserUseProxyCountryCode: null # null = direct ($0.20/GB traffic); "us" = residential proxy ($5/GB)
     ffmpegPath: ffmpeg
     ffprobePath: ffprobe
     frameScale: 1280             # full-res frame width for stage-2 OCR

@@ -47,6 +47,9 @@ const DEFAULTS = {
   browserUseReasoning: 'low',
   browserUseMaxWaitSec: 240,
   browserUseEnabled: true,
+  // null = direct connection (traffic at $0.20/GB); 'us' = managed residential proxy ($5/GB).
+  // A failed direct attempt retries once with 'us' (site blocks the datacenter IP).
+  browserUseProxyCountryCode: null,
 }
 
 function configOf(raw = {}) {
@@ -874,12 +877,13 @@ export function apply(ctx, rawConfig = {}) {
         ingredientsToggled: { type: 'array', items: { type: 'string' } },
         runId: 'string',
         costUsd: 'string',
+        usedResidentialProxy: 'boolean',
         reason: 'string',
         message: 'string',
       }, ['found']),
       render: (_args, value) => textBlock(
         value.found
-          ? `dual units captured (${value.defaultSystem} -> ${value.toggledSystem}): Browser Use run ${value.runId}, cost $${value.costUsd}\n\n`
+          ? `dual units captured (${value.defaultSystem} -> ${value.toggledSystem}): Browser Use run ${value.runId}, cost $${value.costUsd}${value.usedResidentialProxy ? ' (residential proxy)' : ' (direct)'}\n\n`
             + `--- ${value.defaultSystem} ---\n${value.ingredientsDefault.join('\n')}\n\n`
             + `--- ${value.toggledSystem} ---\n${value.ingredientsToggled.join('\n')}`
           : `dual units skipped: ${value.reason}${value.message ? ` — ${value.message}` : ''}`,
@@ -898,6 +902,7 @@ export function apply(ctx, rawConfig = {}) {
         ingredientsToggled: [],
         runId: '',
         costUsd: '',
+        usedResidentialProxy: false,
         reason,
         message,
       })
@@ -940,71 +945,103 @@ export function apply(ctx, rawConfig = {}) {
         required: ['found', 'defaultSystem', 'toggledSystem', 'ingredientsDefault', 'ingredientsToggled'],
       }
 
-      const startRes = await buFetch('runs', {
-        method: 'POST',
-        body: JSON.stringify({
-          task,
-          outputSchema,
-          model: cfg.browserUseModel,
-          modelParams: { reasoning: { effort: cfg.browserUseReasoning } },
-        }),
-      })
-      if (startRes.status === 402) {
-        const detail = await startRes.json().catch(() => ({}))
-        const message = typeof detail?.detail === 'string' ? detail.detail : String(detail?.detail?.message ?? 'no credits available')
-        return skip('credits', message)
-      }
-      if (startRes.status === 401 || startRes.status === 403) {
-        return skip('auth', `Browser Use rejected the API key (HTTP ${startRes.status})`)
-      }
-      if (!startRes.ok) return skip('api-error', `run creation failed (HTTP ${startRes.status})`)
-      const created = await startRes.json().catch(() => ({}))
-      const runId = created?.id
-      if (!runId) return skip('api-error', 'run creation returned no run id')
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-      const cancelBestEffort = async () => {
-        await buFetch(`runs/${runId}/cancel`, { method: 'POST' }, false).catch(() => {})
-      }
+      // One full attempt (create + poll + fetch). Returns { hardSkip } for non-retryable
+      // errors, or { runId, status, summary, out, costUsd, proxyCountry } for the rest.
+      const runOnce = async (proxyCountryCode) => {
+        const startRes = await buFetch('runs', {
+          method: 'POST',
+          body: JSON.stringify({
+            task,
+            outputSchema,
+            model: cfg.browserUseModel,
+            modelParams: { reasoning: { effort: cfg.browserUseReasoning } },
+            browserSettings: { proxyCountryCode },
+          }),
+        })
+        if (startRes.status === 402) {
+          const detail = await startRes.json().catch(() => ({}))
+          const message = typeof detail?.detail === 'string' ? detail.detail : String(detail?.detail?.message ?? 'no credits available')
+          return { hardSkip: skip('credits', message) }
+        }
+        if (startRes.status === 401 || startRes.status === 403) {
+          return { hardSkip: skip('auth', `Browser Use rejected the API key (HTTP ${startRes.status})`) }
+        }
+        if (!startRes.ok) return { hardSkip: skip('api-error', `run creation failed (HTTP ${startRes.status})`) }
+        const created = await startRes.json().catch(() => ({}))
+        const runId = created?.id
+        if (!runId) return { hardSkip: skip('api-error', 'run creation returned no run id') }
 
-      const maxWaitMs = (Number(cfg.browserUseMaxWaitSec) || 240) * 1000
-      const deadline = Date.now() + maxWaitMs
-      let status = ''
-      try {
-        for (;;) {
+        const cancelBestEffort = async () => {
+          await buFetch(`runs/${runId}/cancel`, { method: 'POST' }, false).catch(() => {})
+        }
+
+        const maxWaitMs = (Number(cfg.browserUseMaxWaitSec) || 240) * 1000
+        const deadline = Date.now() + maxWaitMs
+        let status = ''
+        try {
+          for (;;) {
+            if (exec.signal && exec.signal.aborted) {
+              await cancelBestEffort()
+              return { hardSkip: skip('cancelled', 'the tool call was aborted; the Browser Use run was cancelled') }
+            }
+            if (Date.now() > deadline) {
+              await cancelBestEffort()
+              return { hardSkip: skip('timeout', `the Browser Use run did not finish within ${Math.round(maxWaitMs / 1000)}s and was cancelled`) }
+            }
+            const stRes = await buFetch(`runs/${runId}/status`)
+            if (stRes.status === 429 || stRes.status === 409) {
+              const retryAfter = Number.parseInt(stRes.headers.get('retry-after') ?? '', 10)
+              await sleep(Number.isFinite(retryAfter) ? retryAfter * 1000 : 3000)
+              continue
+            }
+            if (!stRes.ok) return { hardSkip: skip('api-error', `status poll failed (HTTP ${stRes.status})`) }
+            status = (await stRes.json().catch(() => ({})))?.status ?? ''
+            if (['completed', 'failed', 'cancelled'].includes(status)) break
+            await sleep(3000)
+          }
+        } catch (error) {
           if (exec.signal && exec.signal.aborted) {
             await cancelBestEffort()
-            return skip('cancelled', 'the tool call was aborted; the Browser Use run was cancelled')
+            return { hardSkip: skip('cancelled', 'the tool call was aborted; the Browser Use run was cancelled') }
           }
-          if (Date.now() > deadline) {
-            await cancelBestEffort()
-            return skip('timeout', `the Browser Use run did not finish within ${Math.round(maxWaitMs / 1000)}s and was cancelled`)
-          }
-          const stRes = await buFetch(`runs/${runId}/status`)
-          if (stRes.status === 429 || stRes.status === 409) {
-            const retryAfter = Number.parseInt(stRes.headers.get('retry-after') ?? '', 10)
-            await new Promise((resolve) => setTimeout(resolve, Number.isFinite(retryAfter) ? retryAfter * 1000 : 3000))
-            continue
-          }
-          if (!stRes.ok) return skip('api-error', `status poll failed (HTTP ${stRes.status})`)
-          status = (await stRes.json().catch(() => ({})))?.status ?? ''
-          if (['completed', 'failed', 'cancelled'].includes(status)) break
-          await new Promise((resolve) => setTimeout(resolve, 3000))
+          return { hardSkip: skip('api-error', String(error?.message ?? error)) }
         }
-      } catch (error) {
-        if (exec.signal && exec.signal.aborted) {
-          await cancelBestEffort()
-          return skip('cancelled', 'the tool call was aborted; the Browser Use run was cancelled')
+
+        const summary = await buFetch(`runs/${runId}`).then((r) => r.json()).catch(() => ({}))
+        return {
+          runId,
+          status,
+          summary,
+          out: summary?.output ?? null,
+          costUsd: typeof summary?.totalCostUsd === 'string' ? summary.totalCostUsd : '',
+          proxyCountry: proxyCountryCode,
         }
-        return skip('api-error', String(error?.message ?? error))
       }
 
-      if (status !== 'completed') {
-        const summary = await buFetch(`runs/${runId}`).then((r) => r.json()).catch(() => ({}))
-        return { ...skip(`run-${status}`, typeof summary?.error === 'string' ? summary.error : ''), runId, costUsd: typeof summary?.totalCostUsd === 'string' ? summary.totalCostUsd : '' }
+      const configuredProxy = cfg.browserUseProxyCountryCode ?? null
+      let attempt = await runOnce(configuredProxy)
+      if (attempt.hardSkip) return attempt.hardSkip
+
+      // A direct attempt that failed (or produced no structured output) looks blocked:
+      // retry once through the residential proxy when we are not already using it.
+      const blockish = attempt.status !== 'completed' || attempt.out === null
+      if (blockish && attempt.status !== 'cancelled' && configuredProxy !== 'us') {
+        const retry = await runOnce('us')
+        if (retry.hardSkip) return retry.hardSkip
+        attempt = retry
       }
-      const summary = await buFetch(`runs/${runId}`).then((r) => r.json()).catch(() => ({}))
-      const out = summary?.output ?? {}
-      const costUsd = typeof summary?.totalCostUsd === 'string' ? summary.totalCostUsd : ''
+
+      const { runId, status, summary, out, costUsd } = attempt
+      const usedResidentialProxy = attempt.proxyCountry !== null
+
+      if (status !== 'completed') {
+        return { ...skip(`run-${status}`, typeof summary?.error === 'string' ? summary.error : ''), runId, costUsd }
+      }
+      if (out === null) {
+        return { ...skip('validation-failed', 'the run returned no structured output'), runId, costUsd }
+      }
 
       if (out.found !== true) return { ...skip('no-toggle'), runId, costUsd }
 
@@ -1031,6 +1068,7 @@ export function apply(ctx, rawConfig = {}) {
         ingredientsToggled: toggled,
         runId,
         costUsd,
+        usedResidentialProxy,
         reason: '',
         message: '',
       }

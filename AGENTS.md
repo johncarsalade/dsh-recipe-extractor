@@ -69,7 +69,10 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 - `recipe_browser_dual_units` — Browser Use Cloud API v4: the agent finds the unit toggle,
   captures before/after ingredient lists (structured output), the tool validates lightly
   (both lists non-empty, ≥1 amount difference) and **soft-skips** with a `reason` on
-  missing key / no toggle / API errors / timeout / validation failure. Pairing and
+  missing key / no toggle / API errors / timeout / validation failure. Direct connection
+  by default (`browserUseProxyCountryCode: null`, cheaper traffic); a failed attempt
+  retries once through the residential proxy (`us`, much pricier traffic but better at
+  passing bot walls). Pairing and
   consolidation of the two lists is the MAIN AGENT's job (ground truth = the fetched
   recipe text). Web recipes only.
 - `recipe_fill_metric_units` — computes gram weights for exclusively-imperial
@@ -121,4 +124,4 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 `photoMaxCount` 4 · `photoQuality` 3 · `ffmpegPath` ffmpeg · `ffprobePath` ffprobe ·
 `frameScale` 1280 · `sheetScale` 480 · `browserUseBaseUrl` https://api.browser-use.com ·
 `browserUseModel` bu-4.0-mini · `browserUseReasoning` low · `browserUseMaxWaitSec` 240 ·
-`browserUseEnabled` true.
+`browserUseEnabled` true · `browserUseProxyCountryCode` null (direct; retries once via `us` on failure).
