@@ -51,10 +51,13 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   (ingredient groups + `#` step sections) in sentence case with proper nouns and note
   labels preserved.
 - **Dual units (web only)**: both systems always come from the site itself — never
-  converted by us. Gate: count only ingredient lines carrying metric/imperial units;
-  skip the Browser Use session when every counted line already shows both units.
-  Merge positionally, page-default system first (`500g (1.1 lb) beef mince`),
-  identical amounts stay single. Failures soft-skip with a reason in the summary.
+  converted by us. The fetched text's ingredient lines are the BASE (primary source);
+  `recipe_browser_dual_units` only supplies the toggled system as the alternate. Pair by
+  name greedily in display order (the base's headers anchor; duplicates disambiguated by
+  order); unmatched rows are discarded; **wholesale gate** — if not nearly all base lines
+  pair, discard all alternates (single-system). Metric base: alternate in parentheses.
+  Imperial base: alternate is the site's metric primary; unpaired lines get computed
+  metric from `recipe_fill_metric_units` (Option A). Failures soft-skip with a reason.
 
 ## Tool inventory
 
@@ -67,14 +70,15 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 - `recipe_fetch_web_text` — Apify `web-fetch` via Apify REST; saves markdown to
   `.recipe-extractor/web/<host-slug>.md` and returns path + preview. Fail-fast.
 - `recipe_browser_dual_units` — Browser Use Cloud API v4: the agent finds the unit toggle,
-  captures before/after ingredient lists (structured output), the tool validates lightly
-  (both lists non-empty, ≥1 amount difference) and **soft-skips** with a `reason` on
-  missing key / no toggle / API errors / timeout / validation failure. Direct connection
-  by default (`browserUseProxyCountryCode: null`, cheaper traffic); a failed attempt
-  retries once through the residential proxy (`us`, much pricier traffic but better at
-  passing bot walls). Pairing and
-  consolidation of the two lists is the MAIN AGENT's job (ground truth = the fetched
-  recipe text). Web recipes only.
+  returns ingredient ROWS (`{name, qtyDefault, qtyToggled}`, section headers skipped)
+  under a strict copyist prompt (no conversion, no invention, identical values copied
+  verbatim). The tool validates lightly (rows non-empty, ≥1 amount difference) and
+  **soft-skips** with a `reason` on missing key / no toggle / API errors / timeout /
+  validation failure. Direct connection by default
+  (`browserUseProxyCountryCode: null`, cheaper traffic); a failed attempt retries once
+  through the residential proxy (`us`, much pricier traffic but better at passing bot
+  walls). Pairing and consolidation with the fetched text is the MAIN AGENT's job (see
+  the dual-units rule). Web recipes only.
 - `recipe_fill_metric_units` — computes gram weights for exclusively-imperial
   ingredient lines from `data/units.json` + `data/ingredient-density.json` (ExactCup,
   CC BY 4.0 — keep the license block and README attribution). Volume lines via density,

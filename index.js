@@ -861,10 +861,11 @@ export function apply(ctx, rawConfig = {}) {
   tools.push({
     name: 'recipe_browser_dual_units',
     description:
-      'Get both unit systems for a recipe page via Browser Use (paid, ~cents per use): a cloud browser agent finds the unit toggle, '
-      + 'captures the ingredient list in the default system, clicks the toggle, and captures the new list. '
-      + 'Returns found=false with a reason when the page has no toggle, the key is missing, the run fails or times out, or validation '
-      + 'fails — the caller should then keep the single-system ingredients.',
+      'Get both unit systems for a recipe page via Browser Use (paid, ~cents per use): a cloud browser agent finds the unit toggle and '
+      + 'returns the ingredient rows with both displayed quantities ({name, qtyDefault, qtyToggled}; section headers are skipped). A '
+      + 'strict copyist prompt forbids the agent from converting or inventing values. Returns found=false with a reason when the page '
+      + 'has no toggle, the key is missing, the run fails or times out, or validation fails — the caller should then keep the '
+      + 'single-system ingredients.',
     parameters: {
       url: { type: 'string', required: true, description: 'HTTP(S) URL of the recipe page.' },
     },
@@ -873,8 +874,18 @@ export function apply(ctx, rawConfig = {}) {
         found: 'boolean',
         defaultSystem: 'string',
         toggledSystem: 'string',
-        ingredientsDefault: { type: 'array', items: { type: 'string' } },
-        ingredientsToggled: { type: 'array', items: { type: 'string' } },
+        rows: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              qtyDefault: { type: 'string' },
+              qtyToggled: { type: 'string' },
+            },
+            required: ['name', 'qtyDefault', 'qtyToggled'],
+          },
+        },
         runId: 'string',
         costUsd: 'string',
         usedResidentialProxy: 'boolean',
@@ -884,8 +895,7 @@ export function apply(ctx, rawConfig = {}) {
       render: (_args, value) => textBlock(
         value.found
           ? `dual units captured (${value.defaultSystem} -> ${value.toggledSystem}): Browser Use run ${value.runId}, cost $${value.costUsd}${value.usedResidentialProxy ? ' (residential proxy)' : ' (direct)'}\n\n`
-            + `--- ${value.defaultSystem} ---\n${value.ingredientsDefault.join('\n')}\n\n`
-            + `--- ${value.toggledSystem} ---\n${value.ingredientsToggled.join('\n')}`
+            + value.rows.map((r) => `${r.name}  [${r.qtyDefault} → ${r.qtyToggled}]`).join('\n')
           : `dual units skipped: ${value.reason}${value.message ? ` — ${value.message}` : ''}`,
       ),
     },
@@ -898,8 +908,7 @@ export function apply(ctx, rawConfig = {}) {
         found: false,
         defaultSystem: '',
         toggledSystem: '',
-        ingredientsDefault: [],
-        ingredientsToggled: [],
+        rows: [],
         runId: '',
         costUsd: '',
         usedResidentialProxy: false,
@@ -924,14 +933,28 @@ export function apply(ctx, rawConfig = {}) {
       }
 
       const task =
-        `Open this recipe page: ${url}\n`
-        + 'Then do the following:\n'
-        + '1. Find the ingredient list. Scroll through the ENTIRE list so no part is lazy-loaded or skipped, then capture it EXACTLY as displayed: one string per ingredient line including its quantity and unit, preserving every section header and the order.\n'
-        + '2. Record the unit system currently shown (metric or imperial).\n'
-        + '3. Find the unit-system toggle/switcher on the page (e.g. buttons labeled Metric/Imperial or US Customary). If the page has NO such control, set found=false and return empty lists.\n'
-        + '4. Click the toggle to switch to the other unit system and wait for the ingredient list to update.\n'
-        + '5. Scroll through the list again and capture it EXACTLY as displayed, same rules as step 1, and record the new unit system.\n'
-        + 'Return via the structured output: ingredientsDefault is the list before the toggle, ingredientsToggled is the list after. Copy quantities and units verbatim; do not convert or invent values.'
+        'You are a copyist, not a calculator. Your ONLY job is to transcribe exactly what the page displays. '
+        + 'Never convert, calculate, round, or translate units — not even mentally. Your own knowledge of unit conversions must not be used anywhere in this task.\n\n'
+        + `Page: ${url}\n\n`
+        + 'Steps:\n'
+        + '1. Wait for the page to finish loading, then locate the ingredient list. Scroll through ALL of it so every row is rendered (lazy-loaded rows must not be skipped).\n'
+        + '2. Record which unit system is currently displayed.\n'
+        + '3. Walk the list row by row, top to bottom, and transcribe ONE ROW AT A TIME: read a row, write its name and quantities immediately, then move to the next row. Never read the whole list first and write it afterwards.\n'
+        + '   For each INGREDIENT row capture:\n'
+        + '   - name: the ingredient\'s name text, copied from its own text element,\n'
+        + '   - qtyDefault: the row\'s quantity + unit text, copied from the row\'s own quantity element, exactly as displayed (e.g. "¼ cup", "60ml", "2⅓ cups"), or empty when the row shows none.\n'
+        + '   Copy the name and the quantity from their separate text elements — never reconstruct them from the row\'s visual layout.\n'
+        + '   Skip section header rows entirely (e.g. "PASTA", "BECHAMEL") — list only the ingredient rows.\n'
+        + '   Copy characters as displayed: keep "¼" as "¼", "60ml" as "60ml", "2 1/3" as "2 1/3". Do not normalize, re-space, re-case, or reorder.\n'
+        + '   Completeness: every row that displays a quantity in either system must have BOTH qtyDefault and qtyToggled filled. Only rows that show no quantity at all get two empty strings. Never leave one side empty for a row that shows a quantity.\n'
+        + '4. Find the unit-system toggle and click it. Wait for the list to update.\n'
+        + '5. Walk the SAME rows in the SAME order and capture qtyToggled for each — the quantity + unit text now displayed. '
+        + 'If a row\'s displayed quantity did not change, copy the identical text again; identical values are correct, not a mistake to fix.\n'
+        + '6. Audit: re-read the list top to bottom once more and compare each written row against the page. Correct every discrepancy, and re-check every empty quantity field in particular.\n\n'
+        + 'Rules that override everything else:\n'
+        + '- The page is the truth, not your conversion knowledge. If metric mode displays "100ml milk", write "100ml milk" — never "80ml", "3.5oz", or anything derived from the other column.\n'
+        + '- Never fix, merge, split, reorder, or omit rows.\n'
+        + '- If any row is not clearly readable, return found=false and stop — never estimate.'
       const outputSchema = {
         type: 'object',
         additionalProperties: false,
@@ -939,10 +962,22 @@ export function apply(ctx, rawConfig = {}) {
           found: { type: 'boolean', description: 'false when the page has no unit toggle' },
           defaultSystem: { type: 'string', description: 'unit system shown before the toggle (metric or imperial)' },
           toggledSystem: { type: 'string', description: 'unit system shown after the toggle' },
-          ingredientsDefault: { type: 'array', items: { type: 'string' }, description: 'ingredient lines before the toggle' },
-          ingredientsToggled: { type: 'array', items: { type: 'string' }, description: 'ingredient lines after the toggle' },
+          rows: {
+            type: 'array',
+            description: 'ingredient rows in display order (section headers are skipped)',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                name: { type: 'string', description: 'ingredient name as displayed' },
+                qtyDefault: { type: 'string', description: 'quantity + unit before the toggle' },
+                qtyToggled: { type: 'string', description: 'quantity + unit after the toggle' },
+              },
+              required: ['name', 'qtyDefault', 'qtyToggled'],
+            },
+          },
         },
-        required: ['found', 'defaultSystem', 'toggledSystem', 'ingredientsDefault', 'ingredientsToggled'],
+        required: ['found', 'defaultSystem', 'toggledSystem', 'rows'],
       }
 
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -1045,27 +1080,28 @@ export function apply(ctx, rawConfig = {}) {
 
       if (out.found !== true) return { ...skip('no-toggle'), runId, costUsd }
 
-      const dflt = Array.isArray(out.ingredientsDefault) ? out.ingredientsDefault.map(String) : []
-      const toggled = Array.isArray(out.ingredientsToggled) ? out.ingredientsToggled.map(String) : []
-      if (dflt.length === 0 || toggled.length === 0) {
-        return { ...skip('validation-failed', 'the agent returned empty ingredient lists'), runId, costUsd }
+      const rows = (Array.isArray(out.rows) ? out.rows : [])
+        .map((r) => ({
+          name: String(r?.name ?? '').trim(),
+          qtyDefault: String(r?.qtyDefault ?? ''),
+          qtyToggled: String(r?.qtyToggled ?? ''),
+        }))
+        .filter((r) => r.name !== '')
+      if (rows.length === 0) {
+        return { ...skip('validation-failed', 'the agent returned empty ingredient rows'), runId, costUsd }
       }
 
-      // Light validation per the user's rule: both lists non-empty and at least some
-      // amounts differ. Pairing/consolidation is the main agent's job (it has the
-      // recipe text as ground truth and handles duplicated ingredients by position).
-      const anyChange = dflt.some((line, i) => {
-        const other = toggled[i]
-        return other === undefined || line.trim() !== other.trim()
-      })
+      // Light validation per the user's rule: at least some row amounts differ after
+      // toggling. Pairing/consolidation is the main agent's job (ground truth = the
+      // fetched recipe text; rows are matched to it by name).
+      const anyChange = rows.some((r) => r.qtyDefault.trim() !== r.qtyToggled.trim())
       if (!anyChange) return { ...skip('no-change', 'the toggle did not change any ingredient amounts'), runId, costUsd }
 
       return {
         found: true,
         defaultSystem: typeof out.defaultSystem === 'string' ? out.defaultSystem : '',
         toggledSystem: typeof out.toggledSystem === 'string' ? out.toggledSystem : '',
-        ingredientsDefault: dflt,
-        ingredientsToggled: toggled,
+        rows,
         runId,
         costUsd,
         usedResidentialProxy,
