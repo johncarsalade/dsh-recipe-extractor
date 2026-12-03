@@ -1121,12 +1121,12 @@ export function apply(ctx, rawConfig = {}) {
       + 'the site\'s own metric value (site-first), imperial liquid lines get both computed. Non-liquid metric lines, group headers, and '
       + 'unmatchable ingredients are left alone. Returns per-line results with a merged suggestion; the caller decides the final wording.',
     parameters: {
-      ingredients: { type: 'array', items: { type: 'string' }, required: true, description: 'Ingredient lines to check, e.g. "1 cup all-purpose flour", "8 oz mozzarella", "250 ml milk".' },
-      cupSystem: { type: 'string', enum: ['us', 'metric', 'australian'], description: 'How to interpret "cup" and "tbsp": us (default), metric (European 250 ml cup), australian (250 ml cup, 20 ml tbsp).' },
+      ingredients: { type: 'array', items: { type: 'string' }, required: true, description: 'Ingredient lines to check, e.g. "1 cup all-purpose flour", "8 oz mozzarella", "250 ml milk". The cup/tbsp convention (us/metric/australian) is inferred from the lines\' own dual-value pairs, falling back to us.' },
     },
     output: {
       schema: outputSchema({
         computed: 'number',
+        unitSystem: 'string',
         results: {
           type: 'array',
           items: {
@@ -1147,7 +1147,7 @@ export function apply(ctx, rawConfig = {}) {
         },
       }, ['computed', 'results']),
       render: (_args, value) => textBlock(
-        `computed metric weights for ${value.computed} line(s)\n\n`
+        `computed metric weights for ${value.computed} line(s) (unitSystem: ${value.unitSystem})\n\n`
         + value.results.map((r) => (r.matched ? `✓ ${r.merged}` : `· ${r.line}${r.reason ? `  [${r.reason}]` : ''}`)).join('\n'),
       ),
     },
@@ -1155,7 +1155,6 @@ export function apply(ctx, rawConfig = {}) {
     async execute(args, exec) {
       const lines = Array.isArray(args.ingredients) ? args.ingredients.map(String) : []
       if (lines.length === 0) throw new Error('ingredients must be a non-empty array')
-      const cupSystem = ['metric', 'australian'].includes(args.cupSystem) ? args.cupSystem : 'us'
 
       let unitsData
       let densityTable
@@ -1167,7 +1166,7 @@ export function apply(ctx, rawConfig = {}) {
       }
       const volumeMl = unitsData.volume_ml ?? {}
       const weightGrams = unitsData.weight_grams ?? {}
-      if (cupSystem === 'australian') volumeMl.australian_teaspoon = 5 // AU tsp = 5 ml, absent from the table
+      volumeMl.metric_teaspoon = 5 // metric/AU tsp = 5 ml, absent from the table
       const entries = (Array.isArray(densityTable) ? densityTable : []).map((e) => ({
         slug: String(e.slug ?? ''),
         names: [e.name, ...(Array.isArray(e.aliases) ? e.aliases : [])].map((n) => String(n).toLowerCase()),
@@ -1211,12 +1210,12 @@ export function apply(ctx, rawConfig = {}) {
         if (u === 'cl' || u === 'centiliter' || u === 'centiliters' || u === 'centilitre' || u === 'centilitres') return { kind: 'metric-volume', key: 'centiliter' }
         if (u === 'g' || u === 'gram' || u === 'grams') return { kind: 'metric-weight', key: 'gram' }
         if (u === 'kg' || u === 'kilogram' || u === 'kilograms' || u === 'kilo' || u === 'kilos') return { kind: 'metric-weight', key: 'kilogram' }
-        if (u === 'cup' || u === 'cups') return { kind: 'volume', key: cupSystem === 'us' ? 'us_cup' : 'metric_cup' }
+        if (u === 'cup' || u === 'cups') return { kind: 'volume', key: unitSystem === 'us' ? 'us_cup' : 'metric_cup' }
         if (u === 'tablespoon' || u === 'tablespoons' || u === 'tbsp' || u === 'tbs') {
-          return { kind: 'volume', key: cupSystem === 'australian' ? 'australian_tablespoon' : 'us_tablespoon' }
+          return { kind: 'volume', key: unitSystem === 'australian' ? 'australian_tablespoon' : 'us_tablespoon' }
         }
         if (u === 'teaspoon' || u === 'teaspoons' || u === 'tsp') {
-          return { kind: 'volume', key: cupSystem === 'australian' ? 'australian_teaspoon' : 'us_teaspoon' }
+          return { kind: 'volume', key: unitSystem === 'us' ? 'us_teaspoon' : 'metric_teaspoon' }
         }
         if (u === 'fluid ounce' || u === 'fluid ounces' || u === 'fl oz' || u === 'fl. oz' || u === 'floz') return { kind: 'volume', key: 'us_fluid_ounce' }
         if (u === 'ounce' || u === 'ounces' || u === 'oz') return { kind: 'weight', key: 'ounce' }
@@ -1252,6 +1251,42 @@ export function apply(ctx, rawConfig = {}) {
       }
       const anchorVolRe = /((?:[0-9¼½¾⅓⅔⅛⅜⅝⅞.,/\-–—]|\s)+?)(?:ml|milliliters?|millilitres?|cl|centiliters?|centilitres?|\bl\b|liters?|litres?)\b/i
       const anchorWtRe = /((?:[0-9¼½¾⅓⅔⅛⅜⅝⅞.,/\-–—]|\s)+?)\s*(?:g|grams?|kg|kilograms?|kilos?)\b/i
+
+      // Infer the recipe's cup/tbsp convention from the lines' own dual-value pairs:
+      // a line carrying both an imperial volume (cup/tbsp) and a metric volume (ml/l/cl).
+      // Votes: cup≈237 → us; cup≈250 → metric-family; tbsp≈15 → us/metric-family; tbsp≈20 → australian.
+      const resolveUnitSystem = (sourceLines) => {
+        const imperialVolRe = /((?:[0-9¼½¾⅓⅔⅛⅜⅝⅞.,/\-–—]|\s)+?)(cups?|tablespoons?|tbsp|tbs)\b/i
+        let cupUs = 0
+        let cupMetric = 0
+        let tbsp15 = 0
+        let tbsp20 = 0
+        for (const line of sourceLines) {
+          const vol = scanAnchor(line, anchorVolRe)
+          if (vol === null) continue
+          const imp = line.match(imperialVolRe)
+          if (imp === null) continue
+          const amount = amountValue(imp[1].trim())
+          if (amount === null || amount <= 0) continue
+          const per = vol.min / amount
+          if (/^cups?$/i.test(imp[2])) {
+            const inUs = per >= 237 * 0.96 && per <= 237 * 1.04
+            const inMetric = per >= 250 * 0.96 && per <= 250 * 1.04
+            if (inUs && !inMetric) cupUs += 1
+            else if (inMetric && !inUs) cupMetric += 1
+          } else {
+            if (per >= 15 * 0.9 && per <= 15 * 1.1) tbsp15 += 1
+            else if (per >= 20 * 0.9 && per <= 20 * 1.1) tbsp20 += 1
+          }
+        }
+        if (tbsp20 > 0 && tbsp20 >= tbsp15 && cupUs <= cupMetric) return 'australian'
+        if (cupUs > 0 && cupUs > cupMetric && tbsp20 === 0) return 'us'
+        if (cupMetric > 0 && cupMetric > cupUs && tbsp20 === 0) return 'metric'
+        if (cupMetric > 0 && cupMetric === cupUs && tbsp20 === 0) return 'metric' // 250-family ambiguity → metric
+        if (tbsp15 > 0 && cupUs === 0 && cupMetric === 0 && tbsp20 === 0) return 'us'
+        return 'us'
+      }
+      const unitSystem = resolveUnitSystem(lines)
 
       const stripMetricParen = (name) => String(name).replace(/\([^()]*\b(?:ml|milliliters?|millilitres?|cl|centiliters?|centilitres?|g|grams?|kg|kilograms?|kilos?)\b[^()]*\)/g, '').replace(/\s+/g, ' ').trim()
       const imperialParen = (name) => {
@@ -1409,7 +1444,7 @@ export function apply(ctx, rawConfig = {}) {
         const result = { line, matched: true, merged, computedText, gramsMin, gramsMax, mlMin, mlMax }
         results.push(result)
       }
-      return { computed, results }
+      return { computed, unitSystem, results }
     },
   })
 

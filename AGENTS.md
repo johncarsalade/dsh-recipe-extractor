@@ -81,7 +81,10 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   the dual-units rule). Web recipes only.
 - `recipe_fill_metric_units` — computes gram weights for exclusively-imperial
   ingredient lines from `data/units.json` + `data/ingredient-density.json` (ExactCup,
-  CC BY 4.0 — keep the license block and README attribution). Volume lines via density,
+  CC BY 4.0 — keep the license block and README attribution). The cup/tbsp convention
+  (us/metric/australian) is **inferred by the tool** from the lines' own dual-value
+  pairs (cup≈237→us, cup≈250→metric-family, tbsp≈15→us/metric, tbsp≈20→australian;
+  250-ambiguity→metric; no votes→us). Volume lines via density,
   oz/lb exact; conservative name matching (line must contain the full table name/alias;
   longest wins; bare "flour" with only generic modifiers maps to all-purpose;
   butter sticks = 115 g each, applied only to plain butter — non-plain qualifiers
