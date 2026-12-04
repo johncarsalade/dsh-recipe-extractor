@@ -13,6 +13,7 @@
   "documentation": "https://exactcup.github.io/api/",
   "volume_ml": {
     "milliliter": 1,
+    "centiliter": 10,
     "liter": 1000,
     "us_cup": 236.5882365,
     "us_tablespoon": 14.78676478125,

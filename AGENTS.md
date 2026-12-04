@@ -79,18 +79,20 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   through the residential proxy (`us`, much pricier traffic but better at passing bot
   walls). Pairing and consolidation with the fetched text is the MAIN AGENT's job (see
   the dual-units rule). Web recipes only.
-- `recipe_fill_metric_units` — computes gram weights for exclusively-imperial
-  ingredient lines from `data/units.json` + `data/ingredient-density.json` (ExactCup,
-  CC BY 4.0 — keep the license block and README attribution). The cup/tbsp convention
-  (us/metric/australian) is **inferred by the tool** from the lines' own dual-value
-  pairs (cup≈237→us, cup≈250→metric-family, tbsp≈15→us/metric, tbsp≈20→australian;
-  250-ambiguity→metric; no votes→us). Volume lines via density,
-  oz/lb exact; conservative name matching (line must contain the full table name/alias;
-  longest wins; bare "flour" with only generic modifiers maps to all-purpose;
-  butter sticks = 115 g each, applied only to plain butter — non-plain qualifiers
-  (peanut, almond, cocoa, vegan, shea…) are blocked); metric/hdr/unmatched lines are never altered. **Liquids** always get the
-  metric pair (g + ml): metric-only liquid lines get the missing side derived from the
-  site's own metric value (site-first anchor), imperial liquid lines get both computed.
+- `recipe_fill_metric_units` — the canonical-line producer: metric-first output (`X g`
+  solids, `X g / Y ml` liquids), originals verbatim in parentheses, typography
+  canonicalization on every line (space before units, short tokens, en-dash ranges,
+  unicode fractions, dot decimals). Liquids with no cup/Tbsp/tsp get a computed
+  **Canadian** reference (250-ml cup, US Tbsp/tsp, quarter-family fractions, ≤2-component
+  mixes, skip >4% off). Unit sizes come from `data/units.json` via prefix chains
+  (`us:[us]`, `metric:[metric,us]`, `australian:[australian,metric,us]`); the convention
+  is inferred from the lines' own dual-value pairs (cup≈237→us, cup≈250→metric-family,
+  tbsp≈15→us/metric, tbsp≈20→australian; 250-ambiguity→metric; no votes→us). Bare
+  "flour" → all-purpose; butter sticks = 115 g, plain butter only; oz/lb exact via
+  `weight_grams`; conservative name matching (line must contain the full table alias,
+  longest wins). The skill uses `merged` verbatim for every line.
+  **Parked (user may revisit)**: `about 1 cup…` and can/jar counts are left as written
+  for now — no parsing of qualifiers or packaged amounts.
 - `recipe_collect_web_photos` — raw-HTML harvest (og:image, schema.org, `<img>`) with
   structural digests per candidate; URL canonicalization + dHash dedup.
 - `recipe_prepare_photo_candidates` — vision ranking with digest-based rejection of
