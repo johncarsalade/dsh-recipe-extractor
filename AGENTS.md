@@ -12,7 +12,7 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 | --- | --- |
 | `index.js` | Host plugin: all tools (no `@deepseek-ai/*` imports — services via `ctx` only) |
 | `SKILL.md` | The `recipe-extractor` skill: orchestration rules the main agent follows (read at apply time) |
-| `cordis.patch.yml` | Bundle patch: the `recipe-extractor` row, the `dsh-plugin-image-tools` row is NOT here (see below), and the `rednote-mcp` MCP row (scraper-only URL) |
+| `cordis.patch.yml` | Bundle patch: the `recipe-extractor` row, the `dsh-plugin-image-tools` row (declared dependency), and the `rednote-mcp` MCP row (scraper-only URL) |
 | `package.json` | Bundle manifest (`dsh.bundle`), exports, files |
 | `README.md` | Human docs; keep in sync with tool changes |
 | `icon.png` | Plugin icon (exact Paprika artwork, private use only) |
@@ -102,13 +102,23 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 
 ## Relations to other plugins
 
-- **`dsh-plugin-image-tools`** (user's fork, installed as its own bundle): provides the
-  `ask_user_choice` image card used for photo selection. Coupling is by tool name in
-  SKILL.md prose only — our code never imports it; the skill falls back to the native
-  `ask_user_question` gallery when the tool is absent. **Parked future change:** make the
-  fork a dependency of this bundle (`github:` spec in `package.json` + row in
-  `cordis.patch.yml`) and drop the fallback. Requires committing/pushing the fork's
-  uncommitted lightbox fixes first.
+- **`dsh-plugin-image-tools`** (user's fork): installed in the profile from the pinned
+  GitHub tag (`github:johncarsalade/dsh-plugin-image-tools#v0.7.4-ours.2`), with the fork
+  bundle's own row disabled; this bundle's patch row (`id: dsh-plugin-image-tools` in
+  `cordis.patch.yml`) is the single enabled provider of the entry. The `dependencies`
+  entry in `package.json` documents the coupling (link-installed bundle dependencies are
+  not propagated into the profile in this DSH version). Coupling remains by tool name in
+  SKILL.md prose only — our code never imports it, and `ask_user_choice` is always
+  available. To bump the fork: release a new `-ours.N` tag, reinstall the profile bundle
+  from the new tag via `plugin_manager` (`install_bundle github:…#v<tag>`), update the
+  pin here, and redeploy this bundle.
+  **Clean install (tested):** install this bundle, then `install_bundle
+  github:johncarsalade/dsh-plugin-image-tools#v<tag>`, then `set_bundle
+  dsh-plugin-image-tools enabled=false` (fork's row yields to our patch row), set
+  credentials, restart. **Single-command (untested):** once this bundle is published
+  to a Git repo, `install_bundle github:<you>/dsh-recipe-extractor#<tag>` should fetch
+  the declared dependency automatically (no fork bundle entry); verify before relying
+  on it.
 - **`rednote-mcp` row** (`@deepseek-ai/dsh-mcp-client`, scraper-only URL): the RedNote
   flow uses `mcp__rednote__zen-studio--rednote-note-detail-scraper` plus the auto-added
   run/dataset/abort helpers. Free-plan behavior: never request `downloadCovers`; the cover

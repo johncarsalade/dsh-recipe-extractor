@@ -33,6 +33,31 @@ Create a dedicated Apify token (you can scope it to the RedNote scraper actor) a
 - An Apify account with usage credit (the scraper actor is usage-priced).
 - An OpenRouter account with credit (ASR is billed per audio second; OCR per token).
 
+## Installation
+
+### Clean install (tested) — two bundles
+
+The photo picker needs `dsh-plugin-image-tools` from the pinned fork. In this DSH
+version a link-installed bundle's `dependencies` are NOT propagated into the profile,
+so install both pieces explicitly:
+
+1. Install this bundle: **Plugins** > **Add plugin** → this directory.
+2. Install the fork from the pinned tag:
+   `plugin_manager` `install_bundle` → `github:johncarsalade/dsh-plugin-image-tools#v0.7.4-ours.2`
+3. Disable the fork's own row so this bundle's patch row is the single provider:
+   `plugin_manager` `set_bundle` → `dsh-plugin-image-tools`, enabled `false`.
+4. Set the credentials (below) and restart the client.
+
+### Single-command install (planned, untested) — published bundle
+
+If this bundle is published to a Git repo, a package install brings its declared
+dependencies along:
+
+`plugin_manager` `install_bundle` → `github:<you>/dsh-recipe-extractor#<tag>`
+
+pnpm then fetches `dsh-plugin-image-tools` as a plain dependency (no bundle entry, no
+disable step). Untested in this DSH version — verify before relying on it.
+
 ## Tools
 
 | Tool | Purpose |
@@ -65,7 +90,7 @@ Create a dedicated Apify token (you can scope it to the RedNote scraper actor) a
 - Metric weight fill-in: lines using exclusively imperial measures get computed gram weights from the bundled [ExactCup](https://exactcup.github.io/) density tables (volume lines via density; oz/lb exactly; butter sticks 115 g). Every line is emitted metric-first and typography-normalized (space before units, short tokens, en-dash ranges, unicode fractions); liquids get a computed Canadian reference (250-ml cup + US Tbsp/tsp, mixes allowed) when the line has no cup/Tbsp/tsp. Originals stay verbatim — never converted or re-quantized.
 - Non-English recipe names are written `Original (English)`: the English name comes from the source when provided, else from a web search for the established dish name; when no credible candidate exists the original name stays alone.
 - Photo (optional): the user picks among at most 4 vision-ranked, content-deduped candidates (RedNote cover + video frames, or page photos for web recipes; text recipes get none). Web candidates carry structural digests so related-recipe columns, author/branding and other non-dish images are rejected before ranking. The chosen photo is square-cropped, capped at 1600×1600 JPEG, and base64-encoded into the `photo:` field.
-- The photo picker uses `ask_user_choice` from the optional [dsh-plugin-image-tools](https://github.com/Pasumao/dsh-plugin-image-tools) plugin when installed (a zoomable image selection card in the Web GUI); without it, a numbered gallery plus the native question card is used.
+- The photo picker uses `ask_user_choice` from [dsh-plugin-image-tools](https://github.com/johncarsalade/dsh-plugin-image-tools) (pinned `v0.7.4-ours.2`, installed in the profile from the GitHub tag; enabled by this bundle's patch row), which renders the zoomable image selection card in the Web GUI.
 - Existing filenames are never overwritten: a repeat save becomes `<name>-2.yaml`, `<name>-3.yaml`, and so on.
 - The tool returns the canonicalized recipe JSON it actually wrote, so what you review is what was saved.
 
