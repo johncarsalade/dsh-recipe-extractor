@@ -1333,7 +1333,8 @@ export function apply(ctx, rawConfig = {}) {
         .replace(/\b(1\/8|1\/4|1\/3|1\/2|2\/3|3\/4|3\/8|5\/8|7\/8)\b/g, (_m, f) => ASCII_FRACS[f])
         .replace(/(\d)[,](\d)/g, '$1.$2')
         .replace(/(\d)\s*[-–—]\s*(\d)/g, '$1–$2')
-        .replace(/(\d)([a-zA-Z°])/g, '$1 $2')
+        .replace(/(\d(?:½|¼|⅓|⅔|¾|⅜|⅝|⅞)?)([a-zA-Z°])/g, '$1 $2')
+         .replace(/(\d(?:½|¼|⅓|⅔|¾|⅜|⅝|⅞)?(?: ?[a-zA-Z°]+)?)\s*\/\s*(\d)/g, '$1 / $2')
         .replace(/\s+/g, ' ')
         .trim()
 
