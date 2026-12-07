@@ -12,7 +12,7 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 | --- | --- |
 | `index.js` | Host plugin: all tools (no `@deepseek-ai/*` imports — services via `ctx` only) |
 | `SKILL.md` | The `recipe-extractor` skill: orchestration rules the main agent follows (read at apply time) |
-| `cordis.patch.yml` | Bundle patch: the `recipe-extractor` row, the `dsh-plugin-image-tools` row (declared dependency), and the `rednote-mcp` MCP row (scraper-only URL) |
+| `cordis.patch.yml` | Bundle patch: the `recipe-extractor` row, the `dsh-plugin-image-tools` row (declared dependency), and the `apify-mcp` MCP row (one server, two Apify actors: RedNote + YouTube scrapers) |
 | `package.json` | Bundle manifest (`dsh.bundle`), exports, files |
 | `README.md` | Human docs; keep in sync with tool changes |
 | `icon.png` | Plugin icon (exact Paprika artwork, private use only) |
@@ -36,11 +36,13 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   but **never written**; collision → `-2`, `-3` suffixes; optional `photo:` via
   `photoPath` (base64, ≤2.5 MB).
 - **Secrets live in the DSH credential store** (`~/.dsh/.credentials.yaml`), never in
-  config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN`, `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`,
-  `RECIPE_EXTRACTOR_BROWSER_USE_API_KEY` (optional; dual units soft-skip without it).
+  config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN` (RedNote + YouTube scrapers via the MCP row),
+  `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`, `RECIPE_EXTRACTOR_BROWSER_USE_API_KEY` (optional;
+  dual units soft-skip without it), `RECIPE_EXTRACTOR_FASTSAVER_API_KEY` (YouTube 1080p
+  downloads, 15 credits each).
 - **Fail fast** — no silent fallbacks. `recipe_fetch_web_text` throws on any Apify error
   and the skill reports it to the user without improvising alternatives.
-- **The rednote MCP row is deliberately narrow** (scraper actor only, no `actors`
+- **The apify-mcp MCP row is deliberately narrow** (scraper actors only, no `actors`
   category). Research actor schemas via public APIs / docs during development — never by
   re-widening the row casually.
 - **Photo card language:** the agent writes the question and option labels in the
@@ -57,7 +59,7 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   order); unmatched rows are discarded; **wholesale gate** — if not nearly all base lines
   pair, discard all alternates (single-system). Metric base: alternate in parentheses.
   Imperial base: alternate is the site's metric primary; unpaired lines get computed
-  metric from `recipe_fill_metric_units` (Option A). Failures soft-skip with a reason.
+  metric from `recipe_canonicalize_ingredients` (Option A). Failures soft-skip with a reason.
 
 ## Tool inventory
 
@@ -79,7 +81,8 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   through the residential proxy (`us`, much pricier traffic but better at passing bot
   walls). Pairing and consolidation with the fetched text is the MAIN AGENT's job (see
   the dual-units rule). Web recipes only.
-- `recipe_fill_metric_units` — the canonical-line producer: metric-first output (`X g`
+- `recipe_canonicalize_ingredients` — the canonical-line producer for EVERY recipe
+  (RedNote, web, pasted, YouTube): metric-first output (`X g`
   solids, `X g / Y ml` liquids), originals verbatim in parentheses, typography
   canonicalization on every line (space before units, short tokens, en-dash ranges,
   unicode fractions, dot decimals). Liquids with no cup/Tbsp/tsp get a computed
@@ -119,10 +122,15 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   to a Git repo, `install_bundle github:<you>/dsh-recipe-extractor#<tag>` should fetch
   the declared dependency automatically (no fork bundle entry); verify before relying
   on it.
-- **`rednote-mcp` row** (`@deepseek-ai/dsh-mcp-client`, scraper-only URL): the RedNote
-  flow uses `mcp__rednote__zen-studio--rednote-note-detail-scraper` plus the auto-added
-  run/dataset/abort helpers. Free-plan behavior: never request `downloadCovers`; the cover
-  comes from `images[0].url_original` in the dataset item.
+- **`apify-mcp` row** (`@deepseek-ai/dsh-mcp-client`, scraper-only URL): ONE server
+  serves BOTH Apify actors — `mcp__apify__zen-studio--rednote-note-detail-scraper` and
+  `mcp__apify__streamers--youtube-scraper` — plus the auto-added run/dataset/abort
+  helpers (comma-joined `tools=` query param; tested against the live MCP endpoint). The
+  skill keeps one shared video workflow (scrape adapters + common core) so both sources
+  evolve together. RedNote free-plan behavior: never request `downloadCovers`; the cover
+  comes from `images[0].url_original` in the dataset item. YouTube: `ALWAYS_SUBTITLES`,
+  `subtitlesLanguage: any`, plaintext; only the first `type === "user_generated"` track is
+  used as evidence (auto-generated tracks are ignored).
 
 ## Development workflow
 

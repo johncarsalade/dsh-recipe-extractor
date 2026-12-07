@@ -7,6 +7,7 @@
  *
  * Credentials (never stored in configuration):
  *  - RECIPE_EXTRACTOR_APIFY_TOKEN      — used by the `rednote` MCP row (this bundle's patch)
+ *  - RECIPE_EXTRACTOR_FASTSAVER_API_KEY — used by recipe_youtube_download (Fastsaver 1080p, 15 credits per video)
  *  - RECIPE_EXTRACTOR_OPENROUTER_API_KEY — resolved per call for ASR/OCR requests
  */
 
@@ -1112,15 +1113,16 @@ export function apply(ctx, rawConfig = {}) {
   })
 
   tools.push({
-    name: 'recipe_fill_metric_units',
+    name: 'recipe_canonicalize_ingredients',
     description:
-      'Fill in missing metric units (grams, and millilitres for liquids) for ingredient lines, using the bundled ExactCup density tables. '
-      + 'Volume lines (cup/tbsp/tsp/fl oz) get grams from density when the ingredient is in the table; weight lines (oz/lb) get exact grams; '
-      + 'butter sticks convert at 115 g per stick (only when the ingredient is butter). '
-      + 'Liquids always get the full metric pair (grams AND millilitres) plus a computed Canadian cup/Tbsp/tsp reference when the line has '
-      + 'none (250-ml cup, US Tbsp/tsp). Output lines are metric-first and typography-normalized (space before units, short tokens, '
-      + 'en-dash ranges, unicode fractions); originals stay verbatim in parentheses. Returns per-line canonical lines; the caller '
-      + 'applies name casing and splits combined lines.',
+      'Canonicalize ingredient lines for every recipe source: metric-first output (X g solids, X g / Y ml liquids), '
+      + 'typography normalization on every line (space before units, short tokens, en-dash ranges, unicode fractions), and metric '
+      + 'fill-in for imperial volume/weight lines using the bundled ExactCup density tables. Volume lines (cup/tbsp/tsp/fl oz) get '
+      + 'grams from density when the ingredient is in the table; weight lines (oz/lb) get exact grams; butter sticks convert at '
+      + '115 g per stick (only when the ingredient is butter). Liquids always get the full metric pair (grams AND millilitres) plus a '
+      + 'computed Canadian cup/Tbsp/tsp reference when the line has none (250-ml cup, US Tbsp/tsp). Metric lines and non-English '
+      + 'source text pass through with typography only; originals stay verbatim in parentheses. Returns per-line canonical lines; '
+      + 'the caller applies name casing and splits combined lines.',
     parameters: {
       ingredients: { type: 'array', items: { type: 'string' }, required: true, description: 'Ingredient lines to check, e.g. "1 cup all-purpose flour", "8 oz mozzarella", "250 ml milk". The cup/tbsp convention (us/metric/australian) is inferred from the lines\' own dual-value pairs, falling back to us.' },
     },
@@ -1558,6 +1560,67 @@ export function apply(ctx, rawConfig = {}) {
         results.push(result)
       }
       return { computed, unitSystem, results }
+    },
+  })
+
+  tools.push({
+    name: 'recipe_youtube_download',
+    description:
+      'Download a YouTube video (or Short) at 1080p via the Fastsaver API, for frame extraction and ASR when the scraped '
+      + 'description is insufficient. Uses the RECIPE_EXTRACTOR_FASTSAVER_API_KEY credential (15 credits per download; the '
+      + 'returned download_url needs no key and expires within minutes, so the file is fetched immediately). Saves the video to '
+      + 'the plugin temp folder and returns the local path plus the thumbnail URLs.',
+    parameters: {
+      url: { type: 'string', required: true, description: 'YouTube video or Short URL (youtube.com/watch, youtu.be, youtube.com/shorts).' },
+    },
+    output: {
+      schema: outputSchema({
+        path: 'string',
+        videoId: 'string',
+        filename: 'string',
+        thumbnailLow: 'string',
+        thumbnailMax: 'string',
+      }, ['path']),
+      render: (_args, value) => textBlock(`downloaded: ${value.path}`),
+    },
+    timeoutMs: 600000,
+    async execute(args, exec) {
+      const url = String(args.url)
+      if (!/^https?:\/\//i.test(url)) throw new Error('url must start with http(s)://')
+      const key = await credential('RECIPE_EXTRACTOR_FASTSAVER_API_KEY')
+      if (!key) throw new Error('Fastsaver key missing: add RECIPE_EXTRACTOR_FASTSAVER_API_KEY under refs: in the DSH credential store (~/.dsh/.credentials.yaml)')
+      let job
+      try {
+        const res = await fetch('https://api.fastsaver.io/v1/youtube/download', {
+          method: 'POST',
+          headers: { 'X-Api-Key': key, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url, format: '1080p' }),
+          signal: exec.signal,
+        })
+        const body = await res.json()
+        if (!res.ok || body.ok !== true || typeof body.download_url !== 'string') {
+          const detail = body && body.detail ? ` (${body.detail})` : ''
+          throw new Error(`Fastsaver download failed: HTTP ${res.status}${detail}`)
+        }
+        job = body
+      } catch (error) {
+        if (error.name === 'AbortError') throw error
+        throw new Error(`Fastsaver download failed: ${error.message}`)
+      }
+      const base = await resolveOut(exec, cfg.tempDir)
+      await fsp.mkdir(path.join(base, 'youtube'), { recursive: true })
+      const safe = sanitizeFilename(String(job.filename || `${job.video_id || 'video'}.mp4`)) || 'video.mp4'
+      const target = path.join(base, 'youtube', safe)
+      const res = await fetch(job.download_url, { signal: exec.signal, redirect: 'follow' })
+      if (!res.ok) throw new Error(`video download failed: HTTP ${res.status} ${res.statusText}`)
+      await pipeline(Readable.fromWeb(res.body), createWriteStream(target))
+      return {
+        path: target,
+        videoId: job.video_id ?? '',
+        filename: job.filename ?? safe,
+        thumbnailLow: (job.thumbnails && job.thumbnails.low) || '',
+        thumbnailMax: (job.thumbnails && job.thumbnails.max) || '',
+      }
     },
   })
 

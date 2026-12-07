@@ -4,13 +4,13 @@
       config: {}
     - id: dsh-plugin-image-tools
       name: dsh-plugin-image-tools
-    - id: rednote-mcp
+    - id: apify-mcp
       name: '@deepseek-ai/dsh-mcp-client'
       inject: [credentials]
       config:
-        serverName: rednote
+        serverName: apify
         transport: streamable-http
-        url: 'https://mcp.apify.com?tools=zen-studio/rednote-note-detail-scraper&telemetry-enabled=false'
+        url: 'https://mcp.apify.com?tools=zen-studio/rednote-note-detail-scraper,streamers/youtube-scraper&telemetry-enabled=false'
         expandTemplates: true
         headers:
           Authorization: 'Bearer ${credential:RECIPE_EXTRACTOR_APIFY_TOKEN}'

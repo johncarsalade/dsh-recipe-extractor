@@ -4,28 +4,60 @@ Extract a recipe from one of the supported sources, reconcile all evidence with 
 
 ## Sources and routing
 
-### 1. Xiaohongshu (RedNote) link
+### 1. Video sources (Xiaohongshu RedNote + YouTube)
 
-Use the Apify MCP tools (`mcp__rednote__*`).
+Both video sources share ONE workflow: scrape → normalize to a common evidence shape → shared decision ladder, media pipeline, and photo pipeline. Only the scrape step differs per source; when changing the workflow, edit the shared part so both sources stay in sync.
 
-1. **Run the scraper** with the `mcp__rednote__zen-studio--rednote-note-detail-scraper` tool (the dedicated RedNote scraper tool). Input:
+#### 1a. RedNote (Xiaohongshu) link — scrape
+
+Use the Apify MCP tools (`mcp__apify__*`).
+
+1. **Run the scraper** with the `mcp__apify__zen-studio--rednote-note-detail-scraper` tool. Input:
    - `noteUrls: [<the share link or note URL>]` (required)
    - `downloadSubtitles: true` — get the SRT subtitles when they exist
    - `downloadVideos: true` — need the video file when the description is insufficient
    - `videoQuality: "highest"` (if the field exists)
    - `downloadImages: false`, `downloadCovers: false` — never request them: the free Apify plan does not save media files. The full-resolution cover comes from the dataset item's first image, `images[0].url_original`.
-   - If the call returns while the run is still `RUNNING`, poll `mcp__rednote__get-actor-run` (with the run id) until it is `SUCCEEDED`, then read results with `mcp__rednote__get-dataset-items` (using the `datasetId` from the run).
-2. **Collect evidence** from the dataset item(s): `title`, `desc` (description), the SRT subtitles (a text field or a file URL), and the video download URL (fields such as `videoDownloadUrl`, `videoUrl`, `video`). If the SRT arrives as a URL, download it with `recipe_download_media` (auth `auto`).
-3. **Decide the pipeline** (your judgment, in this order):
-   - If the description contains **both** a complete ingredient list (quantities included) **and** detailed cooking steps → **skip ASR and OCR**. Use the description plus the SRT (if available) as the evidence. Do not download the video.
+   - If the call returns while the run is still `RUNNING`, poll `mcp__apify__get-actor-run` (with the run id) until it is `SUCCEEDED`, then read results with `mcp__apify__get-dataset-items` (using the `datasetId` from the run).
+2. **Map to the common evidence shape** from the dataset item(s):
+   - `title` → title
+   - `desc` → description
+   - the SRT subtitles (a text field or a file URL) → `subtitleText`; if the SRT arrives as a URL, download it with `recipe_download_media` (auth `auto`) and read the file.
+   - the video download URL (fields such as `videoDownloadUrl`, `videoUrl`, `video`) → `videoUrl`
+   - `images[0].url_original` → `coverImageUrl`
+
+#### 1b. YouTube video / Short — scrape
+
+Use the Apify MCP tools (`mcp__apify__*`).
+
+1. **Run the scraper** with the `mcp__apify__streamers--youtube-scraper` tool. Input:
+   - `startUrls: [{ "url": <the video or Short URL> }]` (required; `youtube.com/watch?v=`, `youtu.be/` and `youtube.com/shorts/` all work)
+   - `maxResults: 0` (direct URL — no search expansion)
+   - `transcriptionAndSubtitle: "ALWAYS_SUBTITLES"` (subtitles only, never AI transcripts)
+   - `subtitlesLanguage: "any"`
+   - `subtitlesFormat: "plaintext"`
+   - Poll the run and read the dataset the same way as RedNote.
+2. **Map to the common evidence shape** from the dataset item:
+   - `title` → title
+   - `text` (the description) → description
+   - `thumbnailUrl` → `coverImageUrl`
+   - `subtitles` (an array of `{ type, language, plaintext }`) → `subtitleText`: use ONLY the first track whose `type === "user_generated"`. Auto-generated tracks are ignored entirely — if no `user_generated` track exists, `subtitleText` stays empty.
+   - the video URL → `videoUrl`
+
+#### 1c. Shared video workflow (both sources)
+
+Once the evidence is normalized (`title, description, subtitleText, videoUrl, coverImageUrl`), RedNote and YouTube behave identically:
+
+1. **Decide the pipeline** (your judgment, in this order):
+   - If the description contains **both** a complete ingredient list (quantities included) **and** detailed cooking steps → **skip ASR and OCR**. Use the description plus `subtitleText` (if present) as the evidence. Do not download the video.
    - Otherwise (missing or partial ingredients/steps in the description) → run the media pipeline:
-     1. `recipe_download_media` with the video URL (auth `auto`).
+     1. Download the video: RedNote → `recipe_download_media` with `videoUrl` (auth `auto`); YouTube → `recipe_youtube_download(url)` (Fastsaver 1080p, 15 credits).
      2. `recipe_probe_media` on the downloaded file to learn its duration and whether it has audio.
      3. In parallel:
-        - **ASR subagent** — spawn a subagent that calls `recipe_extract_audio` then `recipe_asr_transcribe` (language hint `zh` for RedNote audio). **Skip the ASR entirely when a usable SRT is present** (use the SRT instead).
+        - **ASR subagent** — spawn a subagent that calls `recipe_extract_audio` then `recipe_asr_transcribe` (language hint: `zh` for RedNote; the subtitle/description language for YouTube). **Skip the ASR entirely when `subtitleText` is present** (use it instead).
         - **OCR subagent** — spawn a subagent that calls `recipe_extract_frames` then `recipe_ocr_frames` (hint: burned-in subtitles and on-screen recipe text).
         - Give each subagent a short prompt: which tool calls to make, and to return only a compact structured summary of the extracted text (transcribe verbatim — never infer or invent missing content).
-4. **Never translate.** RedNote content stays in Chinese.
+2. **Never translate.** Video content stays in the source language (Chinese for RedNote; the video's own language for YouTube).
 
 ### 2. Recipe web page (non-RedNote)
 
@@ -34,9 +66,9 @@ Use the Apify MCP tools (`mcp__rednote__*`).
 - **Dual units (web only)**: the ingredient lines you extracted from the fetched text are the BASE — the fetched text is always the primary source and the browser never replaces it. Count only lines that carry a metric or imperial unit (g, ml, l, kg, cups, tbsp, tsp, oz, lb…); unit-less lines ("a pinch", "1 clove garlic") do not count. If EVERY counted line already shows both units — or no line carries units — skip this step. Otherwise call `recipe_browser_dual_units(url)` IN PARALLEL with `recipe_collect_web_photos`.
   - `found: true` → the tool returns ingredient ROWS (`{name, qtyDefault, qtyToggled}`; section headers are skipped). Pair each base line to its row by NAME, greedily in display order (the BASE's own section headers anchor the pairing; order disambiguates duplicates such as two "milk" lines). The row's `qtyToggled` is the site's alternate-system value for that line; the base value stays primary. Captured rows whose names never match a base line are DISCARDED — they cannot enter the recipe. **Wholesale gate**: if not nearly every base line finds a matching row, discard ALL alternates and ship single-system (the capture is not trustworthy).
   - Base is metric: the paired alternate (site's imperial) is kept in parentheses after the metric values (the fill step then produces the final canonical line). Gate failure or `found: false` → metric-only lines.
-  - Base is imperial (US-style): the paired alternate is the site's own metric value and becomes the primary metric value for that line; unpaired lines (or gate failure) stay imperial and get their metric from `recipe_fill_metric_units` in the next step instead.
+  - Base is imperial (US-style): the paired alternate is the site's own metric value and becomes the primary metric value for that line; unpaired lines (or gate failure) stay imperial and get their metric from `recipe_canonicalize_ingredients` in the next step instead.
   - `found: false` → keep the single-system ingredients; mention the skip reason (`missing-key`, `no-toggle`, `timeout`, `validation-failed`, …) in the final summary. Never convert units yourself — only the site's own numbers are used.
-- **Metric weight fill-in / canonical lines**: after the dual-units step, call `recipe_fill_metric_units` with the ingredient lines. It infers the cup/tbsp convention from the lines' own dual-value pairs (falling back to US) and returns each line as a canonical, metric-first, typography-normalized `merged` line — **use the `merged` text verbatim for every line** (even untouched ones; the tool applies typography to those too). Solids become `X g` (originals verbatim in parentheses when non-metric); liquids become `X g / Y ml`; when a liquid line has no cup/Tbsp/tsp, the tool adds a computed Canadian reference in parentheses (250-ml cup, US Tbsp/tsp, mixes allowed), e.g. `254 g / 250 ml (1 cup) milk` or `227 g / 231 ml (¾ cup + 3 Tbsp) heavy cream`. Originals are never converted or re-quantized — a US `1 cup` stays `1 cup` even though computed references use the 250-ml cup. After the tool: apply name casing (lowercase except proper nouns), split combined lines so each quantity gets its own line, and leave `about …` qualifiers and can/jar counts as written.
+- **Canonical lines**: after the dual-units step, run `recipe_canonicalize_ingredients` on the ingredient lines — see the shared canonicalize rule under Reconciliation.
 - **Fail fast**: if `recipe_fetch_web_text` throws (Apify error, quota, timeouts), report the error to the user — do NOT improvise alternative fetch methods (no AMP guesses, no other Apify actors, no silent retries).
 - No media processing. Languages supported: Chinese, English, French, and other common languages — always keep the source language.
 
@@ -44,7 +76,7 @@ Use the Apify MCP tools (`mcp__rednote__*`).
 
 - Pasted text: use it directly.
 - Local file: read it with the `read` tool.
-- Same rule: keep the source language. If the ingredients use exclusively imperial measures, apply the same fill-in/canonical step via `recipe_fill_metric_units` (see the web section).
+- Same rule: keep the source language. Run `recipe_canonicalize_ingredients` on the ingredient lines — see the shared canonicalize rule under Reconciliation.
 
 ## Reconciliation (you, the main agent)
 
@@ -62,7 +94,7 @@ Merge every evidence channel into ONE canonical recipe.
   - Only when no English title is provided, or the provided one is a full sentence or clunky phrase, use `web_search` to find the most likely established English name of the dish, preferring the commonly used name over a word-for-word translation.
   - If no credible candidate turns up, keep the original name alone — never invent an English name.
   - English names stay unchanged.
-- **Ingredients** — one per line. The canonical line format (metric-first, typography-normalized, computed Canadian references for liquids) is produced by `recipe_fill_metric_units` for web/pasted sources — use its `merged` lines verbatim and only add name casing, grouping headers, and line splitting yourself. Merge duplicate entries; keep ambiguity notes when channels disagree. When the recipe has natural sections (dressing, marinade, garnish…), group them under header lines that end with `:` (e.g. `酱汁:`), with the following lines belonging to that section; add sensible groupings even when the source has none, but only when they genuinely help. Keep headers short and flat (no nesting).
+- **Ingredients** — one per line. **Canonicalize rule (every recipe, every source)**: after reconciliation, run `recipe_canonicalize_ingredients` on the final ingredient lines — RedNote, web, pasted text, and YouTube alike. The tool returns each line as a canonical, metric-first, typography-normalized `merged` line — **use the `merged` text verbatim for every line** (even untouched ones; the tool applies typography to those too). Solids become `X g` (originals verbatim in parentheses when non-metric); liquids become `X g / Y ml`; when a liquid line has no cup/Tbsp/tsp, the tool adds a computed Canadian reference in parentheses (250-ml cup, US Tbsp/tsp, mixes allowed), e.g. `254 g / 250 ml (1 cup) milk` or `227 g / 231 ml (¾ cup + 3 Tbsp) heavy cream`. Originals are never converted or re-quantized — a US `1 cup` stays `1 cup` even though computed references use the 250-ml cup. Metric lines and Chinese text pass through with light typography only. After the tool: apply name casing (lowercase except proper nouns), split combined lines so each quantity gets its own line, and leave `about …` qualifiers and can/jar counts as written. Merge duplicate entries; keep ambiguity notes when channels disagree. When the recipe has natural sections (dressing, marinade, garnish…), group them under header lines that end with `:` (e.g. `酱汁:`), with the following lines belonging to that section; add sensible groupings even when the source has none, but only when they genuinely help. Keep headers short and flat (no nesting).
 - **Steps** — one action per line, written as plain sentences WITHOUT numbers (the YAML tool renumbers them `1. 2. 3.` and restarts the numbering at 1 in each section). Prefer the most detailed channel; fill gaps from the others.
 - **Step sections** — organize the steps into sections when the recipe has natural phases (marinade, sauce, assembly…). Analyze whatever sections the source provides: keep the ones that make sense, and merge, split, rename, or drop the ones that don't; add sections when they genuinely help, but only then. Write each section header on its own line as `# Header name` — no number, no colon, single level only. A blank line separates sections, but there is no blank line before a header that is the very first line of the directions.
 - **Notes** — one note per line, without bullets or numbers (the tool turns multiple notes into a numbered list and leaves a single note plain). Tips, substitutes, storage advice from the description, SRT, or OCR text.
@@ -98,7 +130,7 @@ Apply to every temperature mentioned in the directions and notes:
 After reconciliation and BEFORE saving the YAML, offer the user a photo (the photo is optional):
 
 - **Text source** — skip entirely: no search, no question.
-- **RedNote video** — candidates are the note's cover (download `images[0].url_original` from the dataset item; never set `downloadCovers`) plus, when the video was already downloaded for ASR/OCR, the best frames: run `recipe_extract_frames` with `intervalSec: 1` (videos up to 2 min) or `2` (longer), then include the frames as candidates. When the video was not downloaded (description was complete), offer the cover alone.
+- **Video sources (RedNote + YouTube)** — candidates are the cover image (RedNote: `images[0].url_original` from the dataset item, never `downloadCovers`; YouTube: `thumbnailUrl`) plus, when the video was already downloaded for ASR/OCR, the best frames: run `recipe_extract_frames` with `intervalSec: 1` (videos up to 2 min) or `2` (longer), then include the frames as candidates. When the video was not downloaded (description was complete), offer the cover alone.
 - **Web recipe** — call `recipe_collect_web_photos(url)` to harvest the page's dish photos (each candidate carries a structural digest: alt text, headings, link targets, container classes, position).
 - **Prepare** — pass every candidate path and its digest (same order) to `recipe_prepare_photo_candidates` (hint = the dish name). The vision model uses the digests plus the pixels to reject related-recipe cards, other dishes, author/branding photos, icons and screenshots, then ranks the rest, square-crops each with the model's chosen region, and resizes to at most 1600 px; take the top 4.
 - **Present** — call `ask_user_choice` (provided by the `dsh-plugin-image-tools` dependency) with one question whose options are the prepared candidates as image options, in prepared order: each `{ "label": "Photo 1 (Recommended)", "image": { "path": "<absolute path>" } }`, followed by a final plain-text option `{ "label": "No photo" }`. Write the question text, the option labels, and the "No photo" label in the language you are using with the user. The Web GUI renders a photo selection card with zoomable thumbnails. A skipped answer means no photo.
@@ -120,12 +152,14 @@ The tool enforces the standard format and writes `<workspace>/recipes/<name>.yam
 
 ## Failure handling
 
-- Apify MCP tools missing or erroring → report that the `rednote` MCP connection needs `RECIPE_EXTRACTOR_APIFY_TOKEN` in the DSH credential store, or that the note could not be scraped.
+- Apify MCP tools missing or erroring → report that the `apify` MCP connection (which serves both the RedNote and YouTube scrapers) needs `RECIPE_EXTRACTOR_APIFY_TOKEN` in the DSH credential store, or that the video could not be scraped.
+- `recipe_youtube_download` errors → relay the Fastsaver message (missing key: `RECIPE_EXTRACTOR_FASTSAVER_API_KEY`; insufficient credits; `download.failed`) — do not improvise another downloader.
 - ASR/OCR tools report which credential (`RECIPE_EXTRACTOR_OPENROUTER_API_KEY`) or model is missing — relay that, do not guess.
 - Video longer than the configured audio cap → tell the user; do not raise limits silently.
 
 ## Cost and scope guardrails
 
-- ASR only when SRT is absent AND the description is insufficient.
+- ASR only when `subtitleText` is absent AND the description is insufficient.
 - OCR only when the description is insufficient.
+- YouTube video downloads (Fastsaver) cost 15 credits each — download only when the description is insufficient.
 - Frame and audio caps come from the plugin configuration; respect them.

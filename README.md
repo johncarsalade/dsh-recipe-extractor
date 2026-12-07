@@ -4,7 +4,7 @@ A native DeepSeek Harness plugin that extracts recipes from Xiaohongshu (RedNote
 
 ## How it works
 
-1. **Xiaohongshu link** — the plugin's `rednote` MCP connection runs the [RedNote note detail scraper](https://apify.com/zen-studio/rednote-note-detail-scraper) on Apify and reads the note title, description, SRT subtitles, and video.
+1. **Xiaohongshu link** — the plugin's `apify` MCP connection runs the [RedNote note detail scraper](https://apify.com/zen-studio/rednote-note-detail-scraper) on Apify and reads the note title, description, SRT subtitles, and video.
    - When the description already contains a complete ingredient list and detailed steps, the media pipeline is skipped (the SRT is still merged when available).
    - Otherwise the video is downloaded and processed in parallel: audio transcription with OpenRouter's `qwen/qwen3-asr-1.7b` (only when no SRT is available) and frame OCR with `perceptron/perceptron-mk1`, which first judges which frames carry recipe text and then transcribes them.
 2. **Web page or pasted text** — the main agent reads the page/text directly (Chinese, English, French, and other languages; the source language is always preserved).
@@ -23,9 +23,10 @@ refs:
   RECIPE_EXTRACTOR_APIFY_TOKEN: <Apify API token>
   RECIPE_EXTRACTOR_OPENROUTER_API_KEY: <OpenRouter API key>
   RECIPE_EXTRACTOR_BROWSER_USE_API_KEY: <Browser Use API key (X-Browser-Use-API-Key), optional> 
+  RECIPE_EXTRACTOR_FASTSAVER_API_KEY: <Fastsaver API key (YouTube 1080p downloads, 15 credits each)>
 ```
 
-Create a dedicated Apify token (you can scope it to the RedNote scraper actor) and a dedicated OpenRouter key with a spend limit. The Browser Use key enables the dual-units feature; without it the tool soft-skips with a `missing-key` reason. The store hot-reloads; changes take effect on the next request.
+Create a dedicated Apify token (the MCP row uses it for both the RedNote and YouTube scrapers) and a dedicated OpenRouter key with a spend limit. The Browser Use key enables the dual-units feature; without it the tool soft-skips with a `missing-key` reason. The Fastsaver key enables YouTube video downloads (1080p, 15 credits). The store hot-reloads; changes take effect on the next request.
 
 ## Requirements
 
@@ -70,7 +71,7 @@ disable step). Untested in this DSH version — verify before relying on it.
 | `recipe_ocr_frames` | OpenRouter vision OCR (`perceptron/perceptron-mk1`): judge frames, then transcribe. |
 | `recipe_fetch_web_text` | Fetch a web page via the Apify `web-fetch` actor (paid, per fetched page, intended) and save the markdown to the plugin temp folder; returns the file path and a short preview. Fails fast — no fallback. |
 | `recipe_browser_dual_units` | Get both unit systems for a web recipe via Browser Use (paid, ~cents per use): finds the toggle, captures before/after ingredient lists, validates, returns `found: false` with a reason on any failure (soft-skip). Runs on a direct connection by default; a blocked attempt retries once through the residential proxy. |
-| `recipe_fill_metric_units` | Produces canonical metric-first ingredient lines: `X g` solids, `X g / Y ml` liquids, originals verbatim in parentheses, typography normalized; liquids without cup/Tbsp/tsp get a computed Canadian reference (250-ml cup, US Tbsp/tsp); cup/tbsp convention inferred from the lines' own dual-value pairs (data-driven resolver over the bundled ExactCup/units data). |
+| `recipe_canonicalize_ingredients` | Canonical-line producer for every recipe: metric-first lines (`X g` solids, `X g / Y ml` liquids), typography normalized, computed Canadian references for liquids (250-ml cup, US Tbsp/tsp); imperial volume/weight lines get metric from the bundled ExactCup/units data; metric and non-English lines pass through with typography only. |
 | `recipe_collect_web_photos` | Harvest candidate dish-photo URLs from a recipe page (og:image, schema.org, `<img>`) with structural digests, download them, and dedup near-identical variants (URL canonicalization + perceptual hash). |
 | `recipe_prepare_photo_candidates` | Vision-ranked photo candidates: rejects related-recipe cards, branding, icons and other non-dish images (pixels + structural digests), then square crop (model-chosen region), 1600 px cap, JPEG. |
 | `recipe_write_paprika_yaml` | Validate, normalize to the standard format, and save the Paprika YAML file (optional base64 `photo:` via `photoPath`). |
@@ -86,7 +87,7 @@ disable step). Untested in this DSH version — verify before relying on it.
 - Full-width digits are converted to ASCII and whitespace is collapsed; units are never converted and text is never translated.
 - Temperatures in directions and notes are always written in both `°F` and `°C` (converted and rounded to the nearest 5), with the fan-forced/convection equivalent appended in parentheses when the recipe mentions one; gas marks are left as written.
 - Recipe titles are written in title case per the language's native convention (English major-word casing; French/Spanish/Italian first word + proper nouns; German nouns capitalized; CJK unchanged; dual titles case each side independently with the English side in English title case), and section/group headers in sentence case with proper nouns preserved.
-- Dual units for web recipes: the fetched text's ingredient lines are the base; when the page has a unit toggle and not every unit-carrying line already shows both systems, a Browser Use session (strict copyist prompt, row-based capture) supplies the toggled system, paired to the base by name with a wholesale gate — unmatched or failed captures fall back to single-system (with `recipe_fill_metric_units` covering imperial lines). No unit conversion is ever done by us.
+- Dual units for web recipes: the fetched text's ingredient lines are the base; when the page has a unit toggle and not every unit-carrying line already shows both systems, a Browser Use session (strict copyist prompt, row-based capture) supplies the toggled system, paired to the base by name with a wholesale gate — unmatched or failed captures fall back to single-system (with `recipe_canonicalize_ingredients` covering imperial lines). No unit conversion is ever done by us.
 - Metric weight fill-in: lines using exclusively imperial measures get computed gram weights from the bundled [ExactCup](https://exactcup.github.io/) density tables (volume lines via density; oz/lb exactly; butter sticks 115 g). Every line is emitted metric-first and typography-normalized (space before units, short tokens, en-dash ranges, unicode fractions); liquids get a computed Canadian reference (250-ml cup + US Tbsp/tsp, mixes allowed) when the line has no cup/Tbsp/tsp. Originals stay verbatim — never converted or re-quantized.
 - Non-English recipe names are written `Original (English)`: the English name comes from the source when provided, else from a web search for the established dish name; when no credible candidate exists the original name stays alone.
 - Photo (optional): the user picks among at most 4 vision-ranked, content-deduped candidates (RedNote cover + video frames, or page photos for web recipes; text recipes get none). Web candidates carry structural digests so related-recipe columns, author/branding and other non-dish images are rejected before ranking. The chosen photo is square-cropped, capped at 1600×1600 JPEG, and base64-encoded into the `photo:` field.
@@ -129,7 +130,8 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
 
 ## Troubleshooting
 
-- **`rednote` MCP tools missing / waiting for credentials** — check `RECIPE_EXTRACTOR_APIFY_TOKEN` in the credential store; the MCP row resolves it at connection time.
+- **`apify` MCP tools missing / waiting for credentials** — check `RECIPE_EXTRACTOR_APIFY_TOKEN` in the credential store; the MCP row resolves it at connection time (the same row serves both the RedNote and YouTube scrapers).
+- **`recipe_youtube_download` fails** — check `RECIPE_EXTRACTOR_FASTSAVER_API_KEY`, the Fastsaver credit balance, or the URL; the error is relayed as-is.
 - **`recipe_fetch_web_text` fails** — the Apify run's error is reported directly (quota, actor outage, timeouts). It is deliberate that the tool has no fallback; fix the Apify-side cause or report it.
 - **`recipe_browser_dual_units` returns `found: false`** — soft-skip by design; the reason is in the tool result (`missing-key` — add `RECIPE_EXTRACTOR_BROWSER_USE_API_KEY`; `no-toggle`, `no-change`, `validation-failed`, `timeout`, `credits`, `auth`…). The recipe continues with single-system ingredients and the final summary notes it.
 - **ASR/OCR reports a missing key** — check `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`.
