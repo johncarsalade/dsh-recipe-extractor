@@ -15,7 +15,7 @@ Use the Apify MCP tools (`mcp__apify__*`).
 1. **Run the scraper** with the `mcp__apify__zen-studio--rednote-note-detail-scraper` tool. Input:
    - `noteUrls: [<the share link or note URL>]` (required)
    - `downloadSubtitles: true` — get the SRT subtitles when they exist
-   - `downloadVideos: true` — need the video file when the description is insufficient
+   - `downloadVideos: true` — the video is always downloaded (ASR/OCR + photo frames)
    - `videoQuality: "highest"` (if the field exists)
    - `downloadImages: false`, `downloadCovers: false` — never request them: the free Apify plan does not save media files. The full-resolution cover comes from the dataset item's first image, `images[0].url_original`.
    - If the call returns while the run is still `RUNNING`, poll `mcp__apify__get-actor-run` (with the run id) until it is `SUCCEEDED`, then read results with `mcp__apify__get-dataset-items` (using the `datasetId` from the run).
@@ -48,15 +48,13 @@ Use the Apify MCP tools (`mcp__apify__*`).
 
 Once the evidence is normalized (`title, description, subtitleText, videoUrl, coverImageUrl`), RedNote and YouTube behave identically:
 
-1. **Decide the pipeline** (your judgment, in this order):
-   - If the description contains **both** a complete ingredient list (quantities included) **and** detailed cooking steps → **skip ASR and OCR**. Use the description plus `subtitleText` (if present) as the evidence. Do not download the video.
-   - Otherwise (missing or partial ingredients/steps in the description) → run the media pipeline:
-     1. Download the video: RedNote → `recipe_download_media` with `videoUrl` (auth `auto`); YouTube → `recipe_youtube_download(url)` (Fastsaver 1080p, 15 credits).
-     2. `recipe_probe_media` on the downloaded file to learn its duration and whether it has audio.
-     3. In parallel:
-        - **ASR subagent** — spawn a subagent that calls `recipe_extract_audio` then `recipe_asr_transcribe` (language hint: `zh` for RedNote; the subtitle/description language for YouTube). **Skip the ASR entirely when `subtitleText` is present** (use it instead).
-        - **OCR subagent** — spawn a subagent that calls `recipe_extract_frames` then `recipe_ocr_frames` (hint: burned-in subtitles and on-screen recipe text).
-        - Give each subagent a short prompt: which tool calls to make, and to return only a compact structured summary of the extracted text (transcribe verbatim — never infer or invent missing content).
+1. **Run the media pipeline** (always, for every video):
+   1. Download the video: RedNote → `recipe_download_media` with `videoUrl` (auth `auto`); YouTube → `recipe_youtube_download(url)` (Fastsaver 1080p, 15 credits).
+   2. `recipe_probe_media` on the downloaded file to learn its duration and whether it has audio.
+   3. In parallel:
+      - **ASR subagent** — spawn a subagent that calls `recipe_extract_audio` then `recipe_asr_transcribe` (language hint: `zh` for RedNote; the subtitle/description language for YouTube). **Skip the ASR entirely when `subtitleText` is present** (use it instead).
+      - **OCR subagent** — spawn a subagent that calls `recipe_extract_frames` then `recipe_ocr_frames` (hint: burned-in subtitles and on-screen recipe text).
+      - Give each subagent a short prompt: which tool calls to make, and to return only a compact structured summary of the extracted text (transcribe verbatim — never infer or invent missing content).
 2. **Never translate.** Video content stays in the source language (Chinese for RedNote; the video's own language for YouTube).
 
 ### 2. Recipe web page (non-RedNote)
@@ -130,7 +128,7 @@ Apply to every temperature mentioned in the directions and notes:
 After reconciliation and BEFORE saving the YAML, offer the user a photo (the photo is optional):
 
 - **Text source** — skip entirely: no search, no question.
-- **Video sources (RedNote + YouTube)** — candidates are the cover image (RedNote: `images[0].url_original` from the dataset item, never `downloadCovers`; YouTube: `thumbnailUrl`) plus, when the video was already downloaded for ASR/OCR, the best frames: run `recipe_extract_frames` with `intervalSec: 1` (videos up to 2 min) or `2` (longer), then include the frames as candidates. When the video was not downloaded (description was complete), offer the cover alone.
+- **Video sources (RedNote + YouTube)** — candidates are the cover image (RedNote: `images[0].url_original` from the dataset item, never `downloadCovers`; YouTube: `thumbnailUrl`) plus the best frames of the downloaded video: run `recipe_extract_frames` with `intervalSec: 1` (videos up to 2 min) or `2` (longer), then include the frames as candidates.
 - **Web recipe** — call `recipe_collect_web_photos(url)` to harvest the page's dish photos (each candidate carries a structural digest: alt text, headings, link targets, container classes, position).
 - **Prepare** — pass every candidate path and its digest (same order) to `recipe_prepare_photo_candidates` (hint = the dish name). The vision model uses the digests plus the pixels to reject related-recipe cards, other dishes, author/branding photos, icons and screenshots, then ranks the rest, square-crops each with the model's chosen region, and resizes to at most 1600 px; take the top 4.
 - **Present** — call `ask_user_choice` (provided by the `dsh-plugin-image-tools` dependency) with one question whose options are the prepared candidates as image options, in prepared order: each `{ "label": "Photo 1 (Recommended)", "image": { "path": "<absolute path>" } }`, followed by a final plain-text option `{ "label": "No photo" }`. Write the question text, the option labels, and the "No photo" label in the language you are using with the user. The Web GUI renders a photo selection card with zoomable thumbnails. A skipped answer means no photo.
@@ -159,7 +157,7 @@ The tool enforces the standard format and writes `<workspace>/recipes/<name>.yam
 
 ## Cost and scope guardrails
 
-- ASR only when `subtitleText` is absent AND the description is insufficient.
-- OCR only when the description is insufficient.
-- YouTube video downloads (Fastsaver) cost 15 credits each — download only when the description is insufficient.
+- ASR only when `subtitleText` is absent.
+- OCR runs for every video.
+- YouTube video downloads (Fastsaver) cost 15 credits each — one per YouTube recipe.
 - Frame and audio caps come from the plugin configuration; respect them.
