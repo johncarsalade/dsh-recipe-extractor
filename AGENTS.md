@@ -12,7 +12,7 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 | --- | --- |
 | `index.js` | Host plugin: all tools (no `@deepseek-ai/*` imports — services via `ctx` only) |
 | `SKILL.md` | The `recipe-extractor` skill: orchestration rules the main agent follows (read at apply time) |
-| `cordis.patch.yml` | Bundle patch: the `recipe-extractor` row, the `dsh-plugin-image-tools` row (declared dependency), and the `apify-mcp` MCP row (one server, two Apify actors: RedNote + YouTube scrapers) |
+| `cordis.patch.yml` | Bundle patch: the `recipe-extractor` row, the `dsh-plugin-image-tools` row (declared dependency), and the `apify-mcp` MCP row (RedNote scraper; YouTube uses local yt-dlp) |
 | `package.json` | Bundle manifest (`dsh.bundle`), exports, files |
 | `README.md` | Human docs; keep in sync with tool changes |
 | `icon.png` | Plugin icon (exact Paprika artwork, private use only) |
@@ -36,10 +36,9 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   but **never written**; collision → `-2`, `-3` suffixes; optional `photo:` via
   `photoPath` (base64, ≤2.5 MB).
 - **Secrets live in the DSH credential store** (`~/.dsh/.credentials.yaml`), never in
-  config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN` (RedNote + YouTube scrapers via the MCP row),
+  config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN` (RedNote scraper via the MCP row),
   `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`, `RECIPE_EXTRACTOR_BROWSER_USE_API_KEY` (optional;
-  dual units soft-skip without it), `RECIPE_EXTRACTOR_FASTSAVER_API_KEY` (YouTube 1080p
-  downloads, 15 credits each).
+  dual units soft-skip without it).
 - **Fail fast** — no silent fallbacks. `recipe_fetch_web_text` throws on any Apify error
   and the skill reports it to the user without improvising alternatives.
 - **The apify-mcp MCP row is deliberately narrow** (scraper actors only, no `actors`
@@ -63,12 +62,26 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 
 ## Tool inventory
 
+- `recipe_youtube_info` — yt-dlp `--dump-single-json`: title, full description (inline,
+  uncapped), thumbnail, videoId, duration, `language`; subtitle selection inside the tool
+  (manual tracks first, then auto tracks matching the `language` field), returned as
+  `subtitleTrack` (label) + `subtitleTrackUrl`.
+- `recipe_subtitle_to_text` — the shared subtitle converter for BOTH video sources:
+  url/path + auth (none/apify/auto) → cue-line text (one line per cue, timings stripped),
+  saved to `<tempDir>/subtitles/<name>.subtitles.txt`; the agent reads the file.
+- `recipe_youtube_download` — yt-dlp download, best ≤1080p short-side + audio merged to
+  mp4; `videoId` (from `recipe_youtube_info`) names the output; fail-fast on missing
+  binary or YouTube bot checks.
 - `recipe_download_media`, `recipe_probe_media`, `recipe_extract_audio`,
-  `recipe_extract_frames` — media pipeline (ffmpeg, 16 kHz mono WAV, frames + contact sheets).
+  `recipe_extract_frames` — media pipeline (ffmpeg, 16 kHz mono WAV; frames with
+  even-spread sampling: effective interval = max(`minIntervalSec`, span/`maxFrames`),
+  optional `headSec`/`tailSec` windows merged on overlap; 4×4 contact sheets).
 - `recipe_asr_transcribe` — OpenRouter `qwen/qwen3-asr-1.7b` via `/audio/transcriptions`
-  (base64 `input_audio`, format `wav`).
-- `recipe_ocr_frames` — OpenRouter `perceptron/perceptron-mk1`: judge contact sheets, then
-  transcribe selected frames.
+  (base64 `input_audio`, format `wav`). WAVs over ~24 MB are ffmpeg-split into ~9-minute
+  segments, transcribed sequentially, and concatenated (no duration cap).
+- `recipe_ocr_frames` — OpenRouter `perceptron/perceptron-mk1`: judge ALL contact sheets,
+  then transcribe every selected frame (no caps); duplicate transcriptions are dropped by
+  normalized text.
 - `recipe_fetch_web_text` — Apify `web-fetch` via Apify REST; saves markdown to
   `.recipe-extractor/web/<host-slug>.md` and returns path + preview. Fail-fast.
 - `recipe_browser_dual_units` — Browser Use Cloud API v4: the agent finds the unit toggle,
@@ -99,8 +112,9 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 - `recipe_collect_web_photos` — raw-HTML harvest (og:image, schema.org, `<img>`) with
   structural digests per candidate; URL canonicalization + dHash dedup.
 - `recipe_prepare_photo_candidates` — vision ranking with digest-based rejection of
-  related-recipe cards / branding / icons / screenshots; smart square crop, ≤1600 px,
-  diversity guard; returns `candidate-N <- input image M`.
+  related-recipe cards / branding / icons / screenshots; chunked champion-rounds ranking
+  (chunks of 8, top 2 per chunk re-ranked) so up to 64 candidates are all considered;
+  smart square crop, ≤1600 px, diversity guard; returns `candidate-N <- input image M`.
 - `recipe_write_paprika_yaml` — canonical YAML writer (rules above).
 
 ## Relations to other plugins
@@ -122,15 +136,15 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   to a Git repo, `install_bundle github:<you>/dsh-recipe-extractor#<tag>` should fetch
   the declared dependency automatically (no fork bundle entry); verify before relying
   on it.
-- **`apify-mcp` row** (`@deepseek-ai/dsh-mcp-client`, scraper-only URL): ONE server
-  serves BOTH Apify actors — `mcp__apify__zen-studio--rednote-note-detail-scraper` and
-  `mcp__apify__streamers--youtube-scraper` — plus the auto-added run/dataset/abort
-  helpers (comma-joined `tools=` query param; tested against the live MCP endpoint). The
-  skill keeps one shared video workflow (scrape adapters + common core) so both sources
-  evolve together. RedNote free-plan behavior: never request `downloadCovers`; the cover
-  comes from `images[0].url_original` in the dataset item. YouTube: `ALWAYS_SUBTITLES`,
-  `subtitlesLanguage: any`, plaintext; only the first `type === "user_generated"` track is
-  used as evidence (auto-generated tracks are ignored).
+- **`apify-mcp` row** (`@deepseek-ai/dsh-mcp-client`, scraper-only URL): serves the
+  RedNote scraper (`mcp__apify__zen-studio--rednote-note-detail-scraper`) plus the
+  auto-added run/dataset/abort helpers. **YouTube uses local yt-dlp instead of Apify**:
+  `recipe_youtube_info` (dump-json metadata + subtitle selection) and
+  `recipe_youtube_download` (≤1080p short side, merged mp4). Subtitle selection (shared
+  video rule): creator/original subtitles first, then auto tracks in the video's own
+  language — RedNote: `source` → `zh-CN` → empty; YouTube: manual `subtitles` →
+  `automatic_captions` matching the `language` field → empty. RedNote free-plan behavior:
+  never request `downloadCovers`; the cover comes from `images[0].url_original`.
 
 ## Development workflow
 
@@ -146,8 +160,8 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 ## Config defaults (plugin row config)
 
 `asrModel` qwen/qwen3-asr-1.7b · `ocrModel` perceptron/perceptron-mk1 ·
-`tempDir` .recipe-extractor · `outputDir` recipes · `frameIntervalSec` 3 · `maxFrames` 60 ·
-`maxSheets` 3 · `maxOcrFrames` 12 · `maxAudioSeconds` 600 · `photoMaxSize` 1600 ·
+`ytDlpPath` yt-dlp ·
+`tempDir` .recipe-extractor · `outputDir` recipes · `photoMaxSize` 1600 ·
 `photoMaxCount` 4 · `photoQuality` 3 · `ffmpegPath` ffmpeg · `ffprobePath` ffprobe ·
 `frameScale` 1280 · `sheetScale` 480 · `browserUseBaseUrl` https://api.browser-use.com ·
 `browserUseModel` bu-4.0-mini · `browserUseReasoning` low · `browserUseMaxWaitSec` 240 ·

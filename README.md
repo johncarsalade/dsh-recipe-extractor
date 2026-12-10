@@ -23,14 +23,14 @@ refs:
   RECIPE_EXTRACTOR_APIFY_TOKEN: <Apify API token>
   RECIPE_EXTRACTOR_OPENROUTER_API_KEY: <OpenRouter API key>
   RECIPE_EXTRACTOR_BROWSER_USE_API_KEY: <Browser Use API key (X-Browser-Use-API-Key), optional> 
-  RECIPE_EXTRACTOR_FASTSAVER_API_KEY: <Fastsaver API key (YouTube 1080p downloads, 15 credits each)>
 ```
 
-Create a dedicated Apify token (the MCP row uses it for both the RedNote and YouTube scrapers) and a dedicated OpenRouter key with a spend limit. The Browser Use key enables the dual-units feature; without it the tool soft-skips with a `missing-key` reason. The Fastsaver key enables YouTube video downloads (1080p, 15 credits). The store hot-reloads; changes take effect on the next request.
+Create a dedicated Apify token (the MCP row uses it for the RedNote scraper) and a dedicated OpenRouter key with a spend limit. The Browser Use key enables the dual-units feature; without it the tool soft-skips with a `missing-key` reason. YouTube metadata and video downloads run locally via yt-dlp (no key needed). The store hot-reloads; changes take effect on the next request.
 
 ## Requirements
 
-- ffmpeg on the PATH (`brew install ffmpeg`), used for audio and frame extraction.
+- ffmpeg on the PATH (`brew install ffmpeg`), used for audio, frame extraction, and yt-dlp merges.
+- yt-dlp on the PATH (`brew install yt-dlp`) for YouTube videos and Shorts.
 - An Apify account with usage credit (the scraper actor is usage-priced).
 - An OpenRouter account with credit (ASR is billed per audio second; OCR per token).
 
@@ -74,6 +74,9 @@ disable step). Untested in this DSH version — verify before relying on it.
 | `recipe_canonicalize_ingredients` | Canonical-line producer for every recipe: metric-first lines (`X g` solids, `X g / Y ml` liquids), typography normalized, computed Canadian references for liquids (250-ml cup, US Tbsp/tsp); imperial volume/weight lines get metric from the bundled ExactCup/units data; metric and non-English lines pass through with typography only. |
 | `recipe_collect_web_photos` | Harvest candidate dish-photo URLs from a recipe page (og:image, schema.org, `<img>`) with structural digests, download them, and dedup near-identical variants (URL canonicalization + perceptual hash). |
 | `recipe_prepare_photo_candidates` | Vision-ranked photo candidates: rejects related-recipe cards, branding, icons and other non-dish images (pixels + structural digests), then square crop (model-chosen region), 1600 px cap, JPEG. |
+| `recipe_youtube_info` | yt-dlp metadata for a YouTube video/Short: title, full description (inline, uncapped), thumbnail, videoId, duration, the video's `language`, and the chosen subtitle track (`subtitleTrack` + `subtitleTrackUrl`). |
+| `recipe_subtitle_to_text` | Shared subtitle converter for both video sources: SRT/VTT (local path or URL, with Apify auth for RedNote kvUrls) → cue-line text saved to a `.txt` file. |
+| `recipe_youtube_download` | yt-dlp download: best ≤1080p short-side video + audio merged to mp4; `videoId` from `recipe_youtube_info` names the file; fail-fast on missing binary or bot checks. |
 | `recipe_write_paprika_yaml` | Validate, normalize to the standard format, and save the Paprika YAML file (optional base64 `photo:` via `photoPath`). |
 
 ## Standard recipe format
@@ -106,13 +109,9 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
     asrModel: qwen/qwen3-asr-1.7b
     ocrModel: perceptron/perceptron-mk1
     openrouterBaseUrl: https://openrouter.ai/api/v1
+    ytDlpPath: yt-dlp            # YouTube metadata + downloads
     tempDir: .recipe-extractor   # media work files, relative to the session workspace
     outputDir: recipes           # YAML output, relative to the session workspace
-    frameIntervalSec: 3
-    maxFrames: 60
-    maxSheets: 3
-    maxOcrFrames: 12
-    maxAudioSeconds: 600         # cost guardrail for ASR
     photoMaxSize: 1600           # max photo edge in px before base64
     photoMaxCount: 4             # photo candidates presented to the user
     photoQuality: 3              # ffmpeg JPEG quality for photos (~90%)
@@ -131,7 +130,7 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
 ## Troubleshooting
 
 - **`apify` MCP tools missing / waiting for credentials** — check `RECIPE_EXTRACTOR_APIFY_TOKEN` in the credential store; the MCP row resolves it at connection time (the same row serves both the RedNote and YouTube scrapers).
-- **`recipe_youtube_download` fails** — check `RECIPE_EXTRACTOR_FASTSAVER_API_KEY`, the Fastsaver credit balance, or the URL; the error is relayed as-is.
+- **`recipe_youtube_info` / `recipe_youtube_download` fail** — yt-dlp missing (`brew install yt-dlp`) or a YouTube bot check (retry later); the error is relayed as-is.
 - **`recipe_fetch_web_text` fails** — the Apify run's error is reported directly (quota, actor outage, timeouts). It is deliberate that the tool has no fallback; fix the Apify-side cause or report it.
 - **`recipe_browser_dual_units` returns `found: false`** — soft-skip by design; the reason is in the tool result (`missing-key` — add `RECIPE_EXTRACTOR_BROWSER_USE_API_KEY`; `no-toggle`, `no-change`, `validation-failed`, `timeout`, `credits`, `auth`…). The recipe continues with single-system ingredients and the final summary notes it.
 - **ASR/OCR reports a missing key** — check `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`.

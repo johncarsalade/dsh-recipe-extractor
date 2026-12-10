@@ -7,7 +7,7 @@
  *
  * Credentials (never stored in configuration):
  *  - RECIPE_EXTRACTOR_APIFY_TOKEN      — used by the `rednote` MCP row (this bundle's patch)
- *  - RECIPE_EXTRACTOR_FASTSAVER_API_KEY — used by recipe_youtube_download (Fastsaver 1080p, 15 credits per video)
+ *  - recipe_youtube_download / recipe_youtube_info run yt-dlp locally (brew install yt-dlp).
  *  - RECIPE_EXTRACTOR_OPENROUTER_API_KEY — resolved per call for ASR/OCR requests
  */
 
@@ -29,13 +29,9 @@ const DEFAULTS = {
   asrModel: 'qwen/qwen3-asr-1.7b',
   ocrModel: 'perceptron/perceptron-mk1',
   openrouterBaseUrl: 'https://openrouter.ai/api/v1',
+  ytDlpPath: 'yt-dlp',
   tempDir: '.recipe-extractor',
   outputDir: 'recipes',
-  frameIntervalSec: 3,
-  maxFrames: 60,
-  maxSheets: 3,
-  maxOcrFrames: 12,
-  maxAudioSeconds: 600,
   ffmpegPath: 'ffmpeg',
   ffprobePath: 'ffprobe',
   frameScale: 1280,
@@ -99,6 +95,36 @@ function toAsciiDigits(text) {
 
 function collapseSpace(text) {
   return String(text).replace(/\s+/g, ' ').trim()
+}
+
+/** Convert SRT/VTT content to one cue per line: timings, cue numbers and headers stripped. */
+function normalizeSubtitle(raw) {
+  const trimmed = String(raw).trim()
+  // YouTube json3 payloads: one cue line per event, utf8 segments joined.
+  if (trimmed.startsWith('{') && trimmed.includes('"segs"')) {
+    try {
+      const j = JSON.parse(trimmed)
+      const lines = []
+      for (const ev of j.events || []) {
+        if (Array.isArray(ev.segs)) {
+          const text = ev.segs.map((sg) => (sg && typeof sg.utf8 === 'string' ? sg.utf8 : '')).join('')
+            .replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim()
+          if (text) lines.push(text)
+        }
+      }
+      return lines.join('\n')
+    } catch { /* fall through to the SRT/VTT path */ }
+  }
+  return String(raw)
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l !== '' && !/^\d{1,4}$/.test(l) && !/-->/.test(l) && !/^(WEBVTT|NOTE|STYLE|REGION|Kind:|Language:)/i.test(l))
+    .map((l) => l.replace(/<[^>]*>/g, ''))
+    .map((l) => l.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&nbsp;/g, ' '))
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter((l) => l !== '')
+    .join('\n')
 }
 
 /** A group header is a short line ending in ':' (ASCII or full-width), with no colon inside the label. */
@@ -538,7 +564,6 @@ export function apply(ctx, rawConfig = {}) {
     parameters: {
       videoPath: { type: 'string', required: true, description: 'Absolute path to the video file.' },
       outputPath: { type: 'string', description: 'Optional absolute output path; defaults to <video>.wav next to the video.' },
-      maxSeconds: { type: 'number', description: 'Override the plugin audio duration cap (default 600).' },
     },
     output: {
       schema: outputSchema({
@@ -552,13 +577,9 @@ export function apply(ctx, rawConfig = {}) {
       const videoPath = String(args.videoPath)
       const info = await probe(videoPath, exec)
       if (!info.hasAudio) throw new Error('the media has no audio stream')
-      const cap = args.maxSeconds ?? cfg.maxAudioSeconds
-      if (info.durationSec > cap) {
-        throw new Error(`audio is ${Math.round(info.durationSec)}s, above the ${cap}s cap; pass a higher maxSeconds only if you accept the cost`)
-      }
       const outputPath = args.outputPath
         ? String(args.outputPath)
-        : videoPath.replace(/\.[^.]+$/, '') + '.wav'
+        : (/\.(mp4|webm|mkv|mov|m4v|mp3|m4a|wav|flac|aac)$/i.test(path.basename(videoPath)) ? videoPath.replace(/\.[^.]+$/, '') : videoPath) + '.wav'
       await runChild(cfg.ffmpegPath, ['-y', '-i', videoPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', outputPath], { signal: exec.signal, timeoutMs: 600000 })
       return { path: outputPath, durationSec: info.durationSec }
     },
@@ -567,11 +588,16 @@ export function apply(ctx, rawConfig = {}) {
   tools.push({
     name: 'recipe_extract_frames',
     description:
-      'Sample frames from a video with ffmpeg (default every 3 s, scaled to max 1280 px wide) and build 4x4 contact sheets for frame judging by the OCR model.',
+      'Sample frames from a video with ffmpeg (scaled to max 1280 px wide) and build 4x4 contact sheets for frame judging by the OCR model. '
+      + 'The sampling is spread evenly across the sampled span: effective interval = max(minIntervalSec, span/maxFrames), where span is the '
+      + 'whole video or the union of the optional headSec/tailSec windows (merged when they overlap). Use minIntervalSec 1 and maxFrames 360 '
+      + 'for OCR; minIntervalSec 1, maxFrames 120, headSec 180, tailSec 300 for photo candidates.',
     parameters: {
       videoPath: { type: 'string', required: true, description: 'Absolute path to the video file.' },
-      intervalSec: { type: 'number', description: 'Seconds between sampled frames (default 3).' },
-      maxFrames: { type: 'number', description: 'Maximum number of frames to sample (default 60).' },
+      minIntervalSec: { type: 'number', required: true, description: 'Minimum seconds between sampled frames (density floor).' },
+      maxFrames: { type: 'number', required: true, description: 'Frame budget, spread evenly across the sampled span.' },
+      headSec: { type: 'number', description: 'Optional: also sample the first N seconds (photo windows).' },
+      tailSec: { type: 'number', description: 'Optional: also sample the last N seconds (photo windows).' },
       workDir: { type: 'string', description: 'Optional working directory; defaults to the plugin temp folder.' },
     },
     output: {
@@ -588,10 +614,18 @@ export function apply(ctx, rawConfig = {}) {
     timeoutMs: 600000,
     async execute(args, exec) {
       const videoPath = String(args.videoPath)
-      const interval = args.intervalSec ?? cfg.frameIntervalSec
-      const maxFrames = args.maxFrames ?? cfg.maxFrames
-      if (interval <= 0 || maxFrames <= 0) throw new Error('intervalSec and maxFrames must be positive')
+      const minInterval = Number(args.minIntervalSec)
+      const maxFrames = Number(args.maxFrames)
+      if (!(minInterval > 0) || !(maxFrames > 0)) throw new Error('minIntervalSec and maxFrames must be positive')
       const info = await probe(videoPath, exec)
+      const duration = info.durationSec
+      const head = args.headSec != null ? Math.min(Math.max(Number(args.headSec), 0), duration) : null
+      const tailSec = args.tailSec != null ? Math.min(Math.max(Number(args.tailSec), 0), duration) : null
+      const tailStart = tailSec != null ? Math.max(0, duration - tailSec) : null
+      const windowsOverlap = head != null && tailSec != null && head + tailSec >= duration
+      const hasWindows = !windowsOverlap && (head != null || tailSec != null)
+      const span = hasWindows ? (head ?? 0) + (tailSec ?? 0) : duration
+      const interval = Math.max(minInterval, span / maxFrames)
       const base = await resolveOut(exec, args.workDir ?? cfg.tempDir)
       const name = sanitizeFilename(path.basename(videoPath).replace(/\.[^.]+$/, ''))
       const workDir = path.join(base, name)
@@ -600,14 +634,37 @@ export function apply(ctx, rawConfig = {}) {
       await fsp.mkdir(framesDir, { recursive: true })
       await fsp.mkdir(sheetsDir, { recursive: true })
       const scale = Number(cfg.frameScale) || 1280
-      await runChild(cfg.ffmpegPath, [
-        '-y', '-i', videoPath,
-        '-vf', `fps=1/${interval},scale='min(${scale},iw)':-2`,
-        '-q:v', '3', '-frames:v', String(maxFrames),
-        path.join(framesDir, 'frame_%04d.jpg'),
-      ], { signal: exec.signal, timeoutMs: 600000 })
+      const vf = `fps=1/${interval},scale='min(${scale},iw)':-2`
+      if (!hasWindows) {
+        await runChild(cfg.ffmpegPath, [
+          '-y', '-i', videoPath,
+          '-vf', vf,
+          '-q:v', '3', '-frames:v', String(maxFrames),
+          path.join(framesDir, 'frame_%04d.jpg'),
+        ], { signal: exec.signal, timeoutMs: 600000 })
+      } else {
+        // One pass per window, fps on the trimmed input: a single-pass select
+        // interacts badly with fps on videos whose timestamps are irregular
+        // (frames leak from between the windows or the stream collapses).
+        const runs = []
+        if (head != null) runs.push({ from: 0, to: head, cap: Math.ceil(head / interval) })
+        if (tailStart != null) runs.push({ from: tailStart, to: duration, cap: Math.ceil(tailSec / interval) })
+        for (const run of runs) {
+          // Continue the numbering where the previous pass stopped so the
+          // sheet-building pass below reads one continuous frame_%04d sequence.
+          const existing = (await fsp.readdir(framesDir)).filter((f) => f.endsWith('.jpg')).length
+          await runChild(cfg.ffmpegPath, [
+            '-y', '-ss', String(run.from), '-i', videoPath,
+            '-t', String(run.to - run.from),
+            '-vf', vf,
+            '-q:v', '3', '-frames:v', String(run.cap),
+            '-start_number', String(existing + 1),
+            path.join(framesDir, 'frame_%04d.jpg'),
+          ], { signal: exec.signal, timeoutMs: 600000 })
+        }
+      }
       const frames = (await fsp.readdir(framesDir)).filter((f) => f.endsWith('.jpg')).sort().map((f) => path.join(framesDir, f))
-      const sheetCount = Math.min(Math.max(1, Math.ceil(frames.length / 16)), Number(cfg.maxSheets) || 3)
+      const sheetCount = Math.max(1, Math.ceil(frames.length / 16))
       const sheetScale = Number(cfg.sheetScale) || 480
       await runChild(cfg.ffmpegPath, [
         '-y', '-start_number', '1',
@@ -626,7 +683,9 @@ export function apply(ctx, rawConfig = {}) {
     name: 'recipe_asr_transcribe',
     description:
       'Transcribe a local WAV audio file with the OpenRouter speech-to-text endpoint '
-      + '(model qwen/qwen3-asr-1.7b by default). Returns the transcript text.',
+      + '(model qwen/qwen3-asr-1.7b by default). Long audio is chunked automatically: '
+      + 'WAV files over ~24 MB are split into ~9-minute segments, transcribed sequentially, '
+      + 'and concatenated into one transcript. Returns the transcript text.',
     parameters: {
       audioPath: { type: 'string', required: true, description: 'Absolute path to the WAV audio file.' },
       language: { type: 'string', description: 'Optional ISO-639-1 language hint, e.g. zh, en, fr. Auto-detected when omitted.' },
@@ -645,35 +704,60 @@ export function apply(ctx, rawConfig = {}) {
     async execute(args, exec) {
       const audioPath = String(args.audioPath)
       const stat = await fsp.stat(audioPath)
-      if (stat.size > 24 * 1024 * 1024) throw new Error('audio file exceeds 24 MB; trim the clip or lower maxSeconds')
       const key = await openrouterKey()
-      const body = {
-        model: cfg.asrModel,
-        input_audio: { data: (await fsp.readFile(audioPath)).toString('base64'), format: 'wav' },
-        response_format: 'json',
+      const transcribeBuffer = async (buf) => {
+        const body = {
+          model: cfg.asrModel,
+          input_audio: { data: buf.toString('base64'), format: 'wav' },
+          response_format: 'json',
+        }
+        if (args.language) body.language = String(args.language)
+        if (args.prompt) body.prompt = String(args.prompt)
+        const res = await fetch(`${cfg.openrouterBaseUrl}/audio/transcriptions`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: exec.signal,
+        })
+        const payload = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          const message = payload?.error?.message || `${res.status} ${res.statusText}`
+          if (res.status === 401) throw new Error(`OpenRouter rejected the key: ${message} — check RECIPE_EXTRACTOR_OPENROUTER_API_KEY in the DSH credential store`)
+          if (res.status === 402) throw new Error(`OpenRouter credits exhausted: ${message}`)
+          throw new Error(`OpenRouter transcription failed: ${message}`)
+        }
+        const text = typeof payload.text === 'string' ? payload.text : ''
+        if (!text) throw new Error(`transcription returned no text: ${JSON.stringify(payload).slice(0, 400)}`)
+        return { text, seconds: payload.usage?.seconds ?? 0, cost: payload.usage?.cost ?? 0 }
       }
-      if (args.language) body.language = String(args.language)
-      if (args.prompt) body.prompt = String(args.prompt)
-      const res = await fetch(`${cfg.openrouterBaseUrl}/audio/transcriptions`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: exec.signal,
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        const message = payload?.error?.message || `${res.status} ${res.statusText}`
-        if (res.status === 401) throw new Error(`OpenRouter rejected the key: ${message} — check RECIPE_EXTRACTOR_OPENROUTER_API_KEY in the DSH credential store`)
-        if (res.status === 402) throw new Error(`OpenRouter credits exhausted: ${message}`)
-        throw new Error(`OpenRouter transcription failed: ${message}`)
+      const maxBytes = 24 * 1024 * 1024
+      if (stat.size <= maxBytes) {
+        const one = await transcribeBuffer(await fsp.readFile(audioPath))
+        return { text: one.text, model: cfg.asrModel, durationSec: one.seconds, costUsd: one.cost }
       }
-      const text = typeof payload.text === 'string' ? payload.text : ''
-      if (!text) throw new Error(`transcription returned no text: ${JSON.stringify(payload).slice(0, 400)}`)
-      return {
-        text,
-        model: cfg.asrModel,
-        durationSec: payload.usage?.seconds,
-        costUsd: payload.usage?.cost,
+      // Chunked path: split into ~9-minute segments and transcribe sequentially.
+      const segDir = path.join(path.dirname(audioPath), `.asr-chunks-${Date.now()}`)
+      await fsp.mkdir(segDir, { recursive: true })
+      try {
+        await runChild(cfg.ffmpegPath, [
+          '-y', '-i', audioPath,
+          '-f', 'segment', '-segment_time', '540', '-c:a', 'pcm_s16le',
+          path.join(segDir, 'seg_%03d.wav'),
+        ], { signal: exec.signal, timeoutMs: 600000 })
+        const segs = (await fsp.readdir(segDir)).filter((f) => f.endsWith('.wav')).sort()
+        const parts = []
+        let totalSec = 0
+        let totalCost = 0
+        for (const seg of segs) {
+          const one = await transcribeBuffer(await fsp.readFile(path.join(segDir, seg)))
+          if (one.text) parts.push(one.text)
+          totalSec += one.seconds
+          totalCost += one.cost
+        }
+        if (parts.length === 0) throw new Error('chunked transcription returned no text')
+        return { text: parts.join(' '), model: cfg.asrModel, durationSec: totalSec, costUsd: totalCost }
+      } finally {
+        await fsp.rm(segDir, { recursive: true, force: true }).catch(() => {})
       }
     },
   })
@@ -684,11 +768,10 @@ export function apply(ctx, rawConfig = {}) {
       'OCR video frames with the OpenRouter vision model (perceptron/perceptron-mk1 by default). '
       + 'Stage 1 judges the contact sheets and picks frames that carry recipe text '
       + '(ingredients, steps, quantities, tips, burned-in subtitles). Stage 2 transcribes the '
-      + 'text in the selected frames. Returns the combined extracted text.',
+      + 'text in the selected frames, dropping duplicate transcriptions. Returns the combined extracted text.',
     parameters: {
       framesDir: { type: 'string', required: true, description: 'Directory containing frames/ and sheets/ subdirectories produced by recipe_extract_frames.' },
       hint: { type: 'string', description: 'Optional hint about the recipe language or topic.' },
-      maxOcrFrames: { type: 'number', description: 'Cap on frames transcribed in stage 2 (default 12).' },
     },
     output: {
       schema: outputSchema({
@@ -750,7 +833,7 @@ export function apply(ctx, rawConfig = {}) {
         return [{ role: 'user', content: [{ type: 'text', text: judgePrompt }, ...images] }]
       }
       const judgeReply = await (async () => {
-        const allSheets = sheets.slice(0, Number(cfg.maxSheets) || 3).map((sheet) => path.join(sheetsPath, sheet))
+        const allSheets = sheets.map((sheet) => path.join(sheetsPath, sheet))
         try {
           return await chat(judgeMessage(allSheets))
         } catch (firstError) {
@@ -776,11 +859,13 @@ export function apply(ctx, rawConfig = {}) {
         if (Array.isArray(parsed.frames)) selected = parsed.frames.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= frames.length)
       } catch { /* fall through: use the first frames */ }
       if (selected.length === 0) selected = [1, 2, 3]
-      selected = [...new Set(selected)].sort((a, b) => a - b).slice(0, args.maxOcrFrames ?? cfg.maxOcrFrames)
+      selected = [...new Set(selected)].sort((a, b) => a - b)
 
-      // Stage 2: transcribe the selected frames, 4 images per call.
+      // Stage 2: transcribe the selected frames, 4 images per call; duplicate
+      // transcriptions (identical text on several frames) are dropped.
       const batchSize = 4
       const transcriptions = []
+      const seenTexts = new Set()
       for (let i = 0; i < selected.length; i += batchSize) {
         const batch = selected.slice(i, i + batchSize)
         const images = []
@@ -798,7 +883,11 @@ export function apply(ctx, rawConfig = {}) {
           const re = new RegExp(`\\[${index}\\]\\s*([\\s\\S]*?)(?=\\n\\[\\d+\\]|$)`)
           const match = reply.match(re)
           const text = (match ? match[1] : '').trim()
-          if (text) transcriptions.push({ index, text })
+          if (!text) continue
+          const norm = text.toLowerCase().replace(/\s+/g, ' ')
+          if (seenTexts.has(norm)) continue
+          seenTexts.add(norm)
+          transcriptions.push({ index, text })
         }
       }
       const combinedText = transcriptions.map((t) => `[frame ${t.index}] ${t.text}`).join('\n')
@@ -1448,7 +1537,7 @@ export function apply(ctx, rawConfig = {}) {
         let name = line
         const skip = (reason) => {
           // Unmatched lines still get typography on their quantity/unit prefix.
-          const mergedText = unitWord !== '' ? typography(`${amountText} ${unitWord} ${name}`) : line
+          const mergedText = unitWord !== '' ? typography(`${amountText} ${unitWord} ${name}`) : typography(line)
           results.push({ line, matched: false, reason, merged: mergedText })
         }
         const lead = line.match(/^((?:[0-9¼½¾⅓⅔⅛⅜⅝⅞.,\-–—]|\s)+)/)
@@ -1564,63 +1653,192 @@ export function apply(ctx, rawConfig = {}) {
   })
 
   tools.push({
-    name: 'recipe_youtube_download',
+    name: 'recipe_youtube_info',
     description:
-      'Download a YouTube video (or Short) at 1080p via the Fastsaver API, for frame extraction and ASR when the scraped '
-      + 'description is insufficient. Uses the RECIPE_EXTRACTOR_FASTSAVER_API_KEY credential (15 credits per download; the '
-      + 'returned download_url needs no key and expires within minutes, so the file is fetched immediately). Saves the video to '
-      + 'the plugin temp folder and returns the local path plus the thumbnail URLs.',
+      'Get YouTube video metadata with yt-dlp (local, free): title, the full description (inline, uncapped), thumbnail URL, '
+      + 'video id, duration, and the video\'s language field. Subtitle selection: the creator\'s own (manual) subtitles first; '
+      + 'if none, the auto-generated track in the video\'s language (from the language field); otherwise no track. The chosen '
+      + 'track is returned as a label (`subtitleTrack`) and its fetchable URL (`subtitleTrackUrl`) — convert it with '
+      + 'recipe_subtitle_to_text.',
     parameters: {
       url: { type: 'string', required: true, description: 'YouTube video or Short URL (youtube.com/watch, youtu.be, youtube.com/shorts).' },
+    },
+    output: {
+      schema: outputSchema({
+        title: 'string',
+        description: 'string',
+        thumbnailUrl: 'string',
+        videoId: 'string',
+        durationSec: 'number',
+        language: 'string',
+        subtitleTrack: 'string',
+        subtitleTrackUrl: 'string',
+      }, ['title', 'videoId']),
+      render: (_args, value) => textBlock(
+        `${value.title}\nlanguage: ${value.language || '(unknown)'} · subtitle: ${value.subtitleTrack || 'none'}\n\n${value.description}`,
+      ),
+    },
+    timeoutMs: 300000,
+    async execute(args, exec) {
+      const url = String(args.url)
+      if (!/^https?:\/\//i.test(url)) throw new Error('url must start with http(s)://')
+      let video
+      try {
+        const out = await runChild(cfg.ytDlpPath, ['--no-playlist', '--skip-download', '--dump-single-json', url], { signal: exec.signal, timeoutMs: 120000 })
+        video = JSON.parse(String(out.stdout).trim())
+      } catch (error) {
+        if (String(error.message).includes('ENOENT')) {
+          throw new Error('yt-dlp not found: install it with `brew install yt-dlp` (or set ytDlpPath in the plugin config)')
+        }
+        if (String(error.message).includes('confirm you')) {
+          throw new Error(`yt-dlp was blocked by YouTube (bot check) — retry later: ${error.message.slice(-400)}`)
+        }
+        throw new Error(`yt-dlp metadata failed: ${String(error.message).slice(-600)}`)
+      }
+      const primaryLang = (tag) => String(tag || '').toLowerCase().split('-')[0]
+      const lang = primaryLang(video.language)
+      const trackKeys = (obj) => Object.keys(obj || {}).filter((k) => k !== 'live_chat' && Array.isArray(obj[k]) && obj[k].length > 0)
+      let picked = null
+      const mKeys = trackKeys(video.subtitles)
+      if (mKeys.length > 0) {
+        const key = mKeys.find((k) => primaryLang(k) === lang) || mKeys[0]
+        picked = { key, tracks: video.subtitles[key], kind: 'user_generated' }
+      } else {
+        const aKeys = trackKeys(video.automatic_captions)
+        const ordered = [
+          aKeys.find((k) => k.toLowerCase() === `${lang}-orig`),
+          aKeys.find((k) => k.toLowerCase() === lang),
+          aKeys.find((k) => primaryLang(k) === lang),
+        ].filter(Boolean)
+        if (ordered[0]) picked = { key: ordered[0], tracks: video.automatic_captions[ordered[0]], kind: 'auto_generated' }
+      }
+      let subtitleTrack = ''
+      let subtitleTrackUrl = ''
+      if (picked) {
+        subtitleTrack = `${picked.kind}:${picked.key}`
+        const entry = picked.tracks.find((t) => t && (t.ext === 'vtt' || t.ext === 'srt')) || picked.tracks[0]
+        subtitleTrackUrl = (entry && entry.url) ? String(entry.url) : ''
+      }
+      return {
+        title: typeof video.title === 'string' ? video.title : '',
+        description: typeof video.description === 'string' ? video.description : '',
+        thumbnailUrl: typeof video.thumbnail === 'string' ? video.thumbnail : '',
+        videoId: typeof video.id === 'string' ? video.id : '',
+        durationSec: Number(video.duration) || 0,
+        language: typeof video.language === 'string' ? video.language : '',
+        subtitleTrack,
+        subtitleTrackUrl,
+      }
+    },
+  })
+
+  tools.push({
+    name: 'recipe_subtitle_to_text',
+    description:
+      'Convert an SRT/VTT subtitle track to readable cue-line text (one line per cue; timestamps, cue numbers and headers '
+      + 'stripped). Takes a local file path or a URL — auth: none | apify | auto (auto attaches the Apify token for '
+      + '*.apify.com hosts, e.g. RedNote kvUrls). Saves the result to a .txt file and returns its path plus a preview; '
+      + 'read the file for the complete copy.',
+    parameters: {
+      url: { type: 'string', description: 'HTTP(S) URL of the subtitle file (e.g. a RedNote kvUrl or a YouTube track URL).' },
+      path: { type: 'string', description: 'Absolute path of a local SRT/VTT file.' },
+      auth: { type: 'string', description: 'none | apify | auto (default auto).' },
+      filename: { type: 'string', description: 'Optional output filename; defaults to the source basename + .subtitles.txt.' },
+    },
+    output: {
+      schema: outputSchema({
+        path: 'string',
+        lines: 'number',
+        preview: 'string',
+        text: 'string',
+      }, ['path', 'lines', 'text']),
+      render: (_args, value) => textBlock(`subtitle text: ${value.path} (${value.lines} lines)\n\n${value.preview}`),
+    },
+    timeoutMs: 300000,
+    async execute(args, exec) {
+      let raw
+      let sourceName = 'subtitle'
+      if (args.path) {
+        raw = await fsp.readFile(String(args.path), 'utf8')
+        sourceName = path.basename(String(args.path)).replace(/\.[^.]+$/, '')
+      } else if (args.url && /^https?:\/\//i.test(String(args.url))) {
+        const headers = {}
+        const mode = args.auth ?? 'auto'
+        const host = new URL(String(args.url)).hostname.toLowerCase()
+        const useApify = mode === 'apify' || (mode === 'auto' && (host === 'api.apify.com' || host.endsWith('.apify.com')))
+        if (useApify) {
+          const token = await credential('RECIPE_EXTRACTOR_APIFY_TOKEN')
+          if (!token) throw new Error('Apify token missing: add RECIPE_EXTRACTOR_APIFY_TOKEN under refs: in the DSH credential store (~/.dsh/.credentials.yaml)')
+          headers.Authorization = `Bearer ${token}`
+        }
+        const res = await fetch(String(args.url), { headers, signal: exec.signal, redirect: 'follow' })
+        if (!res.ok) throw new Error(`subtitle download failed: HTTP ${res.status} ${res.statusText}`)
+        raw = await res.text()
+        try { sourceName = path.basename(new URL(String(args.url)).pathname).replace(/\.[^.]+$/, '') } catch { /* keep default */ }
+      } else {
+        throw new Error('provide either url or path')
+      }
+      const text = normalizeSubtitle(raw)
+      const base = await resolveOut(exec, cfg.tempDir)
+      const dir = path.join(base, 'subtitles')
+      await fsp.mkdir(dir, { recursive: true })
+      const outName = args.filename ? sanitizeFilename(String(args.filename)) : `${sanitizeFilename(sourceName) || 'subtitle'}.subtitles.txt`
+      const outPath = path.join(dir, outName)
+      await fsp.writeFile(outPath, text + '\n', 'utf8')
+      return { path: outPath, lines: text === '' ? 0 : text.split('\n').length, preview: text.slice(0, 600), text }
+    },
+  })
+
+  tools.push({
+    name: 'recipe_youtube_download',
+    description:
+      'Download a YouTube video (or Short) with yt-dlp (local, free): the best video up to 1080p on the short side plus audio, '
+      + 'merged to mp4 with ffmpeg. Call recipe_youtube_info first and pass its videoId so the file is named predictably. '
+      + 'Fails fast when yt-dlp is missing or YouTube blocks the download.',
+    parameters: {
+      url: { type: 'string', required: true, description: 'YouTube video or Short URL (youtube.com/watch, youtu.be, youtube.com/shorts).' },
+      videoId: { type: 'string', description: 'Optional YouTube video id (from recipe_youtube_info) used as the output filename.' },
     },
     output: {
       schema: outputSchema({
         path: 'string',
         videoId: 'string',
         filename: 'string',
-        thumbnailLow: 'string',
-        thumbnailMax: 'string',
       }, ['path']),
       render: (_args, value) => textBlock(`downloaded: ${value.path}`),
     },
-    timeoutMs: 600000,
+    timeoutMs: 900000,
     async execute(args, exec) {
       const url = String(args.url)
       if (!/^https?:\/\//i.test(url)) throw new Error('url must start with http(s)://')
-      const key = await credential('RECIPE_EXTRACTOR_FASTSAVER_API_KEY')
-      if (!key) throw new Error('Fastsaver key missing: add RECIPE_EXTRACTOR_FASTSAVER_API_KEY under refs: in the DSH credential store (~/.dsh/.credentials.yaml)')
-      let job
-      try {
-        const res = await fetch('https://api.fastsaver.io/v1/youtube/download', {
-          method: 'POST',
-          headers: { 'X-Api-Key': key, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url, format: '1080p' }),
-          signal: exec.signal,
-        })
-        const body = await res.json()
-        if (!res.ok || body.ok !== true || typeof body.download_url !== 'string') {
-          const detail = body && body.detail ? ` (${body.detail})` : ''
-          throw new Error(`Fastsaver download failed: HTTP ${res.status}${detail}`)
-        }
-        job = body
-      } catch (error) {
-        if (error.name === 'AbortError') throw error
-        throw new Error(`Fastsaver download failed: ${error.message}`)
-      }
       const base = await resolveOut(exec, cfg.tempDir)
-      await fsp.mkdir(path.join(base, 'youtube'), { recursive: true })
-      const safe = sanitizeFilename(String(job.filename || `${job.video_id || 'video'}.mp4`)) || 'video.mp4'
-      const target = path.join(base, 'youtube', safe)
-      const res = await fetch(job.download_url, { signal: exec.signal, redirect: 'follow' })
-      if (!res.ok) throw new Error(`video download failed: HTTP ${res.status} ${res.statusText}`)
-      await pipeline(Readable.fromWeb(res.body), createWriteStream(target))
-      return {
-        path: target,
-        videoId: job.video_id ?? '',
-        filename: job.filename ?? safe,
-        thumbnailLow: (job.thumbnails && job.thumbnails.low) || '',
-        thumbnailMax: (job.thumbnails && job.thumbnails.max) || '',
+      const dir = path.join(base, 'youtube')
+      await fsp.mkdir(dir, { recursive: true })
+      const name = args.videoId ? sanitizeFilename(String(args.videoId)) : '%(id)s'
+      let out
+      try {
+        out = await runChild(cfg.ytDlpPath, [
+          '--no-playlist',
+          '-f', 'bestvideo[height<=1080][width>=1080]+bestaudio/bestvideo[width<=1080]+bestaudio/bestvideo+bestaudio/best',
+          '--merge-output-format', 'mp4',
+          '--print', 'after_move:filepath',
+          '-o', path.join(dir, `${name}.%(ext)s`),
+          url,
+        ], { signal: exec.signal, timeoutMs: 900000 })
+      } catch (error) {
+        if (String(error.message).includes('ENOENT')) {
+          throw new Error('yt-dlp not found: install it with `brew install yt-dlp` (or set ytDlpPath in the plugin config)')
+        }
+        if (String(error.message).includes('confirm you')) {
+          throw new Error(`yt-dlp was blocked by YouTube (bot check) — retry later: ${String(error.message).slice(-400)}`)
+        }
+        throw new Error(`yt-dlp download failed: ${String(error.message).slice(-600)}`)
       }
+      const lines = String(out.stdout).split('\n').map((l) => l.trim()).filter(Boolean)
+      const target = lines[lines.length - 1] || ''
+      if (!target) throw new Error('yt-dlp completed but no output path was reported')
+      const resolvedId = args.videoId ? String(args.videoId) : (path.basename(target).split('.')[0] || '')
+      return { path: target, videoId: resolvedId, filename: path.basename(target) }
     },
   })
 
@@ -1859,10 +2077,15 @@ export function apply(ctx, rawConfig = {}) {
       }
       const unique = await dedupByContent(withBytes, exec)
 
-      // Build readable metadata + small ranking previews (max 8 images in one vision call).
+      // Build readable metadata + small ranking previews for up to 64 candidates
+      // (evenly sampled when there are more); ranking runs in chunks of 8 with
+      // champions rounds so every candidate is considered.
+      const PREVIEW_CAP = 64
+      const step = Math.max(1, Math.ceil(unique.length / PREVIEW_CAP))
+      const pool = unique.filter((_, idx) => idx % step === 0).slice(0, PREVIEW_CAP)
       const meta = []
-      for (let i = 0; i < Math.min(unique.length, 8); i += 1) {
-        const src = unique[i].path
+      for (let i = 0; i < pool.length; i += 1) {
+        const src = pool[i].path
         let info
         try {
           info = await probe(src, exec)
@@ -1877,19 +2100,20 @@ export function apply(ctx, rawConfig = {}) {
           src,
           width: info.width,
           height: info.height,
-          digest: typeof digests[unique[i].idx] === 'string' ? digests[unique[i].idx] : '',
+          digest: typeof digests[pool[i].idx] === 'string' ? digests[pool[i].idx] : '',
         })
       }
       if (meta.length === 0) throw new Error('no readable images among the candidates')
 
-      // Vision ranking with crop hints and structural rejection (failure falls back to
-      // input order + center crop, keeping all images).
+      // Vision ranking with crop hints and structural rejection, chunked into rounds
+      // of 8 images; each round keeps the top 2 per chunk and re-ranks the finalists.
+      // Per-chunk failures fall back to input order for that chunk.
       let ranked = meta.map((m) => m.index + 1)
       const cropHints = {}
-      try {
-        const key = await openrouterKey()
+      const key = await openrouterKey()
+      const rankChunk = async (chunk) => {
         const hint = args.hint ? ` The dish is: ${String(args.hint)}.` : ''
-        const contextLines = meta
+        const contextLines = chunk
           .map((m, idx) => `Image ${idx + 1} context: ${m.digest || 'unknown'}`)
           .join('\n')
         const prompt =
@@ -1908,7 +2132,7 @@ export function apply(ctx, rawConfig = {}) {
           + 'where crops tells, for each ranked image, where to center a SQUARE crop that keeps the dish.'
           + '\n\n' + contextLines
         const content = [{ type: 'text', text: prompt }]
-        for (const m of meta) {
+        for (const m of chunk) {
           content.push({ type: 'image_url', image_url: { url: await dataUri(path.join(previewsDir, `p${m.index + 1}.jpg`), 'image/jpeg') } })
         }
         const res = await fetch(`${cfg.openrouterBaseUrl}/chat/completions`, {
@@ -1926,21 +2150,51 @@ export function apply(ctx, rawConfig = {}) {
             ? parsed.reject.map(Number).filter((k) => Number.isInteger(k))
             : [],
         )
+        let order = chunk.map((m) => m.index + 1)
         if (Array.isArray(parsed.ranked)) {
-          ranked = parsed.ranked
+          order = parsed.ranked
             .map(Number)
-            .filter((k) => Number.isInteger(k) && !rejected.has(k) && meta.some((m) => m.index + 1 === k))
+            .filter((k) => Number.isInteger(k) && !rejected.has(k) && chunk.some((m) => m.index + 1 === k))
         } else if (rejected.size > 0) {
-          ranked = ranked.filter((k) => !rejected.has(k))
+          order = order.filter((k) => !rejected.has(k))
         }
+        // A degenerate model reply (everything rejected, or indices outside the
+        // chunk) must not empty the ranking: keep the chunk's input order instead.
+        if (order.length === 0) order = chunk.map((m) => m.index + 1)
         if (parsed.crops && typeof parsed.crops === 'object') {
           for (const [k, v] of Object.entries(parsed.crops)) {
-            if (v && typeof v === 'object') cropHints[Number(k)] = v
+            const kk = Number(k)
+            if (v && typeof v === 'object' && chunk[kk - 1]) cropHints[chunk[kk - 1].index + 1] = v
           }
         }
-      } catch (error) {
-        ctx.logger?.warn(`recipe-extractor: photo ranking failed, using input order and center crop: ${error.message}`)
+        return order
       }
+      const champions = async (items) => {
+        if (items.length <= 8) {
+          try {
+            const order = await rankChunk(items)
+            return order.map((k) => items[k - 1]).filter(Boolean)
+          } catch (error) {
+            ctx.logger?.warn(`recipe-extractor: photo chunk ranking failed, keeping input order: ${error.message}`)
+            return items.slice()
+          }
+        }
+        const chunks = []
+        for (let i = 0; i < items.length; i += 8) chunks.push(items.slice(i, i + 8))
+        const finalists = []
+        for (const chunk of chunks) {
+          let best = chunk.slice(0, 2)
+          try {
+            const order = await rankChunk(chunk)
+            best = order.map((k) => chunk[k - 1]).filter(Boolean).slice(0, 2)
+          } catch (error) {
+            ctx.logger?.warn(`recipe-extractor: photo chunk ranking failed, keeping first two: ${error.message}`)
+          }
+          finalists.push(...best)
+        }
+        return champions(finalists)
+      }
+      ranked = (await champions(meta)).map((m) => m.index + 1)
 
       // Prepare the top candidates from the ORIGINAL images, skipping any that are
       // near-identical to an already-selected one (diversity guard, belt and braces).

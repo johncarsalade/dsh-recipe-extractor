@@ -22,26 +22,20 @@ Use the Apify MCP tools (`mcp__apify__*`).
 2. **Map to the common evidence shape** from the dataset item(s):
    - `title` → title
    - `desc` → description
-   - the SRT subtitles (a text field or a file URL) → `subtitleText`; if the SRT arrives as a URL, download it with `recipe_download_media` (auth `auto`) and read the file.
+   - the SRT subtitles → `subtitleText`: prefer the `source` track (the note's own subtitles), else the `zh-CN` track; use NO other track. `subtitleFiles[]` lists the downloaded SRTs (`kvUrl` per track) — convert the chosen one with `recipe_subtitle_to_text` (its `kvUrl`, auth `apify`) and read the saved `.txt` file. If neither `source` nor `zh-CN` exists, `subtitleText` stays empty.
    - the video download URL (fields such as `videoDownloadUrl`, `videoUrl`, `video`) → `videoUrl`
    - `images[0].url_original` → `coverImageUrl`
 
-#### 1b. YouTube video / Short — scrape
+#### 1b. YouTube video / Short — scrape (yt-dlp, no Apify)
 
-Use the Apify MCP tools (`mcp__apify__*`).
-
-1. **Run the scraper** with the `mcp__apify__streamers--youtube-scraper` tool. Input:
-   - `startUrls: [{ "url": <the video or Short URL> }]` (required; `youtube.com/watch?v=`, `youtu.be/` and `youtube.com/shorts/` all work)
-   - `maxResults: 0` (direct URL — no search expansion)
-   - `transcriptionAndSubtitle: "ALWAYS_SUBTITLES"` (subtitles only, never AI transcripts)
-   - `subtitlesLanguage: "any"`
-   - `subtitlesFormat: "plaintext"`
-   - Poll the run and read the dataset the same way as RedNote.
-2. **Map to the common evidence shape** from the dataset item:
+1. **Get the metadata** with `recipe_youtube_info(url)` (local yt-dlp, free). The tool returns `title`, the full `description` (inline, uncapped), `thumbnailUrl`, `videoId`, `durationSec`, `language` (the video's stated language), and the chosen subtitle track as `subtitleTrack` (label) + `subtitleTrackUrl` — the selection is applied inside the tool: the creator's own (manual) subtitles first; if none, the auto-generated track in the video's language; otherwise both are empty.
+2. **Map to the common evidence shape**:
    - `title` → title
-   - `text` (the description) → description
+   - `description` → description
    - `thumbnailUrl` → `coverImageUrl`
-   - `subtitles` (an array of `{ type, language, plaintext }`) → `subtitleText`: use ONLY the first track whose `type === "user_generated"`. Auto-generated tracks are ignored entirely — if no `user_generated` track exists, `subtitleText` stays empty.
+   - `subtitleTrackUrl` → `subtitleText`: call `recipe_subtitle_to_text(url, auth: 'none')` and read its saved `.txt` file; when `subtitleTrackUrl` is empty, `subtitleText` stays empty.
+   - `videoId` → `videoId` (pass it to `recipe_youtube_download`)
+   - `language` → the ASR language hint
    - the video URL → `videoUrl`
 
 #### 1c. Shared video workflow (both sources)
@@ -49,11 +43,11 @@ Use the Apify MCP tools (`mcp__apify__*`).
 Once the evidence is normalized (`title, description, subtitleText, videoUrl, coverImageUrl`), RedNote and YouTube behave identically:
 
 1. **Run the media pipeline** (always, for every video):
-   1. Download the video: RedNote → `recipe_download_media` with `videoUrl` (auth `auto`); YouTube → `recipe_youtube_download(url)` (Fastsaver 1080p, 15 credits).
+   1. Download the video: RedNote → `recipe_download_media` with `videoUrl` (auth `auto`); YouTube → `recipe_youtube_download(url, videoId)` (local yt-dlp, ≤1080p short side, free).
    2. `recipe_probe_media` on the downloaded file to learn its duration and whether it has audio.
    3. In parallel:
-      - **ASR subagent** — spawn a subagent that calls `recipe_extract_audio` then `recipe_asr_transcribe` (language hint: `zh` for RedNote; the subtitle/description language for YouTube). **Skip the ASR entirely when `subtitleText` is present** (use it instead).
-      - **OCR subagent** — spawn a subagent that calls `recipe_extract_frames` then `recipe_ocr_frames` (hint: burned-in subtitles and on-screen recipe text).
+      - **ASR subagent** — spawn a subagent that calls `recipe_extract_audio` then `recipe_asr_transcribe` (language hint: `zh` for RedNote; the `language` field from `recipe_youtube_info` for YouTube). **Skip the ASR entirely when `subtitleText` is present** (use it instead). Long audio is chunked automatically by the tool.
+      - **OCR subagent** — **only when the description does NOT contain a complete ingredient list (with quantities)**: spawn a subagent that calls `recipe_extract_frames` with `minIntervalSec: 1`, `maxFrames: 360` then `recipe_ocr_frames` (hint: burned-in subtitles and on-screen recipe text). When the description's ingredient list is complete, skip OCR — the frames in the photo step cover the visual evidence.
       - Give each subagent a short prompt: which tool calls to make, and to return only a compact structured summary of the extracted text (transcribe verbatim — never infer or invent missing content).
 2. **Never translate.** Video content stays in the source language (Chinese for RedNote; the video's own language for YouTube).
 
@@ -128,7 +122,7 @@ Apply to every temperature mentioned in the directions and notes:
 After reconciliation and BEFORE saving the YAML, offer the user a photo (the photo is optional):
 
 - **Text source** — skip entirely: no search, no question.
-- **Video sources (RedNote + YouTube)** — candidates are the cover image (RedNote: `images[0].url_original` from the dataset item, never `downloadCovers`; YouTube: `thumbnailUrl`) plus the best frames of the downloaded video: run `recipe_extract_frames` with `intervalSec: 1` (videos up to 2 min) or `2` (longer), then include the frames as candidates.
+- **Video sources (RedNote + YouTube)** — candidates are the cover image (RedNote: `images[0].url_original` from the dataset item, never `downloadCovers`; YouTube: `thumbnailUrl`) plus the best frames of the downloaded video: run `recipe_extract_frames` with `minIntervalSec: 1`, `maxFrames: 120`, `headSec: 180`, `tailSec: 300` (the finished dish usually appears at the start or the end), then include the frames as candidates — the prepare tool ranks them all in chunked rounds.
 - **Web recipe** — call `recipe_collect_web_photos(url)` to harvest the page's dish photos (each candidate carries a structural digest: alt text, headings, link targets, container classes, position).
 - **Prepare** — pass every candidate path and its digest (same order) to `recipe_prepare_photo_candidates` (hint = the dish name). The vision model uses the digests plus the pixels to reject related-recipe cards, other dishes, author/branding photos, icons and screenshots, then ranks the rest, square-crops each with the model's chosen region, and resizes to at most 1600 px; take the top 4.
 - **Present** — call `ask_user_choice` (provided by the `dsh-plugin-image-tools` dependency) with one question whose options are the prepared candidates as image options, in prepared order: each `{ "label": "Photo 1 (Recommended)", "image": { "path": "<absolute path>" } }`, followed by a final plain-text option `{ "label": "No photo" }`. Write the question text, the option labels, and the "No photo" label in the language you are using with the user. The Web GUI renders a photo selection card with zoomable thumbnails. A skipped answer means no photo.
@@ -150,14 +144,13 @@ The tool enforces the standard format and writes `<workspace>/recipes/<name>.yam
 
 ## Failure handling
 
-- Apify MCP tools missing or erroring → report that the `apify` MCP connection (which serves both the RedNote and YouTube scrapers) needs `RECIPE_EXTRACTOR_APIFY_TOKEN` in the DSH credential store, or that the video could not be scraped.
-- `recipe_youtube_download` errors → relay the Fastsaver message (missing key: `RECIPE_EXTRACTOR_FASTSAVER_API_KEY`; insufficient credits; `download.failed`) — do not improvise another downloader.
+- Apify MCP tools missing or erroring → report that the `apify` MCP connection (RedNote scraper) needs `RECIPE_EXTRACTOR_APIFY_TOKEN` in the DSH credential store, or that the note could not be scraped.
+- `recipe_youtube_info` / `recipe_youtube_download` errors → relay the message (yt-dlp missing: `brew install yt-dlp`; YouTube bot check: retry later) — do not improvise another downloader.
 - ASR/OCR tools report which credential (`RECIPE_EXTRACTOR_OPENROUTER_API_KEY`) or model is missing — relay that, do not guess.
-- Video longer than the configured audio cap → tell the user; do not raise limits silently.
 
 ## Cost and scope guardrails
 
-- ASR only when `subtitleText` is absent.
-- OCR runs for every video.
-- YouTube video downloads (Fastsaver) cost 15 credits each — one per YouTube recipe.
-- Frame and audio caps come from the plugin configuration; respect them.
+- ASR only when `subtitleText` is absent; long audio is chunked automatically.
+- OCR only when the description lacks the complete ingredient list.
+- YouTube metadata and downloads are local via yt-dlp (free); Apify usage is RedNote-only.
+- Frame budgets: OCR `minIntervalSec: 1, maxFrames: 360`; photos `minIntervalSec: 1, maxFrames: 120` with `headSec: 180, tailSec: 300`.
