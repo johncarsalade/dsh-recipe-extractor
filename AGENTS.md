@@ -117,7 +117,8 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   ranked/crops per chunk) → thumbnail prepended → ONE Finalize call on the top 12 that
   assembles the whole card (keeps distinct shots by angle/framing, whole-dish vs
   sliced/served are different scenes, drops overlay-bearing images, gives every kept
-  image a crop excluding text/watermark/drawings, `protectedIndices` always kept;
+  image a crop excluding text/watermark/drawings, `protectedIndices` always kept
+  (re-inserted after dedup, always leading the card);
   serving shots are DISCOVERED per chunk (each chunk returns its best sliced/plated
   shot, advanced through the rounds) and one must be on the card, enforced by inserting
   the best-ranked discovered serving shot right after the thumbnail; no forced

@@ -2110,6 +2110,18 @@ export function apply(ctx, rawConfig = {}) {
         } catch { /* skip unreadable paths */ }
       }
       const unique = await dedupByContent(withBytes, exec)
+      // Protected images must survive dedup: re-insert any that got merged away,
+      // so protectedIndices keep pointing at the right input.
+      {
+        const uniquePaths = new Set(unique.map((u) => u.path))
+        for (const idx of protectedSet) {
+          const item = withBytes[idx - 1]
+          if (item && !uniquePaths.has(item.path)) {
+            unique.splice(idx - 1, 0, item)
+            uniquePaths.add(item.path)
+          }
+        }
+      }
 
       // Build readable metadata + small ranking previews for up to 128 candidates
       // (evenly sampled when there are more); ranking runs in chunks of 8 with
@@ -2335,7 +2347,9 @@ export function apply(ctx, rawConfig = {}) {
               .map(Number)
               .filter((k) => Number.isInteger(k) && k >= 1 && k <= entries.length)
               .map((k) => entries[k - 1].index + 1)
-            // Protected images (the thumbnail) always LEAD the card.
+            // Protected images (the thumbnail) are ALWAYS present and LEAD the card:
+            // add any the model omitted, then reorder so they come first.
+            for (const p of protectedOrder) if (!keptList.includes(p)) keptList.unshift(p)
             const keptProtected = protectedOrder.filter((p) => keptList.includes(p))
             keptList = [...keptProtected, ...keptList.filter((k) => !keptProtected.includes(k))]
             // Enforce the serving-shot rule: if the model's keep list contains no
