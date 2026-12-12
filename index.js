@@ -28,6 +28,8 @@ export const inject = ['tools', 'skills', 'workingDirectory']
 const DEFAULTS = {
   asrModel: 'qwen/qwen3-asr-1.7b',
   ocrModel: 'perceptron/perceptron-mk1',
+  photoModel: 'qwen/qwen4-35b-a3b',
+  photoParallel: 8,
   openrouterBaseUrl: 'https://openrouter.ai/api/v1',
   ytDlpPath: 'yt-dlp',
   tempDir: '.recipe-extractor',
@@ -37,7 +39,7 @@ const DEFAULTS = {
   frameScale: 1280,
   sheetScale: 480,
   photoMaxSize: 1600,
-  photoMaxCount: 4,
+  photoMaxCount: 5,
   photoQuality: 3,
   browserUseBaseUrl: 'https://api.browser-use.com',
   browserUseModel: 'bu-4.0-mini',
@@ -382,7 +384,7 @@ export function apply(ctx, rawConfig = {}) {
     return hash
   }
 
-  const DUP_DISTANCE = 6
+  const DUP_DISTANCE = 10
 
   /**
    * Group near-identical images (same photo at different resolutions or zooms) by dHash
@@ -390,12 +392,18 @@ export function apply(ctx, rawConfig = {}) {
    * be computed stay as their own group.
    */
   const dedupByContent = async (items, exec) => {
+    // dHash runs are independent: compute them in parallel waves before grouping.
+    const HASH_WAVE = 16
+    const hashes = new Array(items.length).fill(undefined)
+    for (let i = 0; i < items.length; i += HASH_WAVE) {
+      const batch = items.slice(i, i + HASH_WAVE)
+      const results = await Promise.all(batch.map((item) => dhash(item.path, exec).catch(() => null)))
+      for (let j = 0; j < batch.length; j += 1) hashes[i + j] = results[j]
+    }
     const groups = []
-    for (const item of items) {
-      let hash = null
-      try {
-        hash = await dhash(item.path, exec)
-      } catch { /* unhashable images stay as their own group */ }
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx]
+      const hash = hashes[idx]
       if (hash === null) {
         groups.push({ hash: null, best: item })
         continue
@@ -803,7 +811,7 @@ export function apply(ctx, rawConfig = {}) {
         const res = await fetch(`${cfg.openrouterBaseUrl}/chat/completions`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: cfg.ocrModel, messages }),
+          body: JSON.stringify({ model: cfg.ocrModel, provider: { sort: 'latency' }, messages }),
           signal: exec.signal,
         })
         const payload = await res.json().catch(() => ({}))
@@ -2015,7 +2023,7 @@ export function apply(ctx, rawConfig = {}) {
   tools.push({
     name: 'recipe_prepare_photo_candidates',
     description:
-      'Rank candidate recipe photos with the OpenRouter vision model (finished dish visible, minimal text/watermarks) and produce up to '
+      'Rank candidate recipe photos with the OpenRouter vision model (this recipe\'s food clearly visible — finished dish preferred, preparation/plating acceptable; minimal text/watermarks) and produce up to '
       + 'maxCount square-cropped JPEGs: the model suggests where to center the square crop, the crop is applied to the ORIGINAL image, '
       + 'and the result is resized to at most 1600 px. Structural digests from recipe_collect_web_photos are used to reject related-recipe '
       + 'cards, author/branding, icons, screenshots, and any photo that is not this recipe. Returns the prepared candidates ordered best-first.',
@@ -2026,7 +2034,9 @@ export function apply(ctx, rawConfig = {}) {
         items: { type: 'string' },
         description: 'Optional structural digests for each image, in the same order as images (produced by recipe_collect_web_photos).',
       },
-      maxCount: { type: 'number', description: 'Maximum prepared candidates (default 4).' },
+      maxCount: { type: 'number', description: 'Maximum prepared candidates (default 5: thumbnail + up to 4 more).' },
+      protectedIndices: { type: 'array', items: { type: 'number' }, description: 'Optional 1-based input indices that must never be rejected or dropped (e.g. [1] for the video thumbnail).' },
+
       workDir: { type: 'string', description: 'Optional output directory; defaults to a subfolder of the plugin temp dir.' },
       hint: { type: 'string', description: 'Optional hint, e.g. the dish name, to guide the ranking.' },
     },
@@ -2058,8 +2068,32 @@ export function apply(ctx, rawConfig = {}) {
     },
     timeoutMs: 900000,
     async execute(args, exec) {
-      const images = Array.isArray(args.images) ? args.images.map(String) : []
+      let images = Array.isArray(args.images) ? args.images.map(String) : []
       if (images.length === 0) throw new Error('images must be a non-empty array of paths')
+      // Directory entries expand to their contained images (sorted), so the skill can
+      // pass the frames folder instead of enumerating every frame.
+      const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif'])
+      const expanded = []
+      for (const entry of images) {
+        let st
+        try {
+          st = await fsp.stat(entry)
+        } catch (error) {
+          throw new Error(`cannot read image path: ${entry} (${error.message})`)
+        }
+        if (st.isDirectory()) {
+          const names = (await fsp.readdir(entry)).filter((n) => IMAGE_EXTS.has(path.extname(n).toLowerCase())).sort()
+          for (const n of names) expanded.push(path.join(entry, n))
+        } else {
+          expanded.push(entry)
+        }
+      }
+      images = expanded
+      const protectedSet = new Set(
+        (Array.isArray(args.protectedIndices) ? args.protectedIndices : [])
+          .map(Number)
+          .filter((k) => Number.isInteger(k) && k >= 1),
+      )
       const maxCount = Math.min(Math.max(args.maxCount ?? cfg.photoMaxCount, 1), 6)
       const base = await resolveOut(exec, args.workDir ?? cfg.tempDir)
       const workDir = path.join(base, 'photos', `prepared-${Date.now()}`)
@@ -2077,31 +2111,38 @@ export function apply(ctx, rawConfig = {}) {
       }
       const unique = await dedupByContent(withBytes, exec)
 
-      // Build readable metadata + small ranking previews for up to 64 candidates
+      // Build readable metadata + small ranking previews for up to 128 candidates
       // (evenly sampled when there are more); ranking runs in chunks of 8 with
       // champions rounds so every candidate is considered.
-      const PREVIEW_CAP = 64
+      const PREVIEW_CAP = 128
       const step = Math.max(1, Math.ceil(unique.length / PREVIEW_CAP))
       const pool = unique.filter((_, idx) => idx % step === 0).slice(0, PREVIEW_CAP)
       const meta = []
-      for (let i = 0; i < pool.length; i += 1) {
-        const src = pool[i].path
-        let info
-        try {
-          info = await probe(src, exec)
-        } catch { continue }
-        if (!info.hasVideo || !info.width) continue
-        const preview = path.join(previewsDir, `p${i + 1}.jpg`)
-        try {
-          await runChild(cfg.ffmpegPath, ['-y', '-i', src, '-vf', "scale='min(640,iw)':-2", '-q:v', '3', '-frames:v', '1', preview], { signal: exec.signal, timeoutMs: 120000 })
-        } catch { continue }
-        meta.push({
-          index: i,
-          src,
-          width: info.width,
-          height: info.height,
-          digest: typeof digests[pool[i].idx] === 'string' ? digests[pool[i].idx] : '',
-        })
+      const PREVIEW_WAVE = 16
+      for (let wave = 0; wave < pool.length; wave += PREVIEW_WAVE) {
+        const batch = pool.slice(wave, wave + PREVIEW_WAVE)
+        const results = await Promise.all(batch.map(async (item, j) => {
+          const i = wave + j
+          const src = item.path
+          let info
+          try {
+            info = await probe(src, exec)
+          } catch { return null }
+          if (!info.hasVideo || !info.width) return null
+          const preview = path.join(previewsDir, `p${i + 1}.jpg`)
+          try {
+            await runChild(cfg.ffmpegPath, ['-y', '-i', src, '-vf', "scale='min(640,iw)':-2", '-q:v', '3', '-frames:v', '1', preview], { signal: exec.signal, timeoutMs: 120000 })
+          } catch { return null }
+          return {
+            index: i,
+            srcIdx: item.idx + 1,
+            src,
+            width: info.width,
+            height: info.height,
+            digest: typeof digests[item.idx] === 'string' ? digests[item.idx] : '',
+          }
+        }))
+        for (const m of results) if (m) meta.push(m)
       }
       if (meta.length === 0) throw new Error('no readable images among the candidates')
 
@@ -2109,6 +2150,8 @@ export function apply(ctx, rawConfig = {}) {
       // of 8 images; each round keeps the top 2 per chunk and re-ranks the finalists.
       // Per-chunk failures fall back to input order for that chunk.
       let ranked = meta.map((m) => m.index + 1)
+      // Serving candidates DISCOVERED by the model across chunks (position-independent).
+      const servingCandidates = new Set()
       const cropHints = {}
       const key = await openrouterKey()
       const rankChunk = async (chunk) => {
@@ -2118,18 +2161,30 @@ export function apply(ctx, rawConfig = {}) {
           .join('\n')
         const prompt =
           'You are choosing the best photo for a recipe. Criteria, most important first: '
-          + '1) shows the FINISHED dish, 2) little or no text, watermark, or logo, 3) good composition and lighting.'
+          + '1) clearly shows this recipe\'s food — the finished dish is preferred, but preparation, assembly and plating shots are acceptable, '
+          + '2) little or no text, watermark, or logo, 3) good composition and lighting, 4) sharp and in focus — reject blurry or mid-transition frames.'
           + hint
           + ' Each image comes with structural context from the page (alt text, headings, link targets, container classes, position). '
-          + 'Use the context and the pixels to REJECT images that are NOT a photo of this recipe: related-recipe cards, other dishes, '
-          + 'author or brand photos, icons, UI screenshots, or decorative graphics. '
-          + 'If several images show the same photo at different zooms or crops, treat them as one entry and rank only the best variant; '
-          + 'prefer visually distinct images.'
+          + 'REJECT only images that do NOT show this recipe at all: other dishes, unrelated people without food, logos, icons, UI screenshots, '
+          + 'or decorative graphics. Do NOT reject frames that show the dish being prepared, assembled, or plated. '
+          + 'Images with visible text, watermarks or logos MUST rank BELOW clean images — prefer a text-free frame even if slightly less polished. '
+          + 'Images flagged as the recipe\'s thumbnail must never be rejected or listed as blurry. '
+          + 'Rank every finished-dish shot strictly ABOVE plating shots, and plating ABOVE preparation/assembly; process shots may only fill the remaining slots. '
+          + 'A shot of the dish already cut/sliced and plated (a serving shot) is a DIFFERENT scene from a whole-dish shot — both are valuable; prefer variety across whole-dish vs sliced/served shots. '
+          + 'If two or more images show the same scene or composition — even at slightly different moments, zooms or crops — '
+          + 'rank only the BEST one among them and fill the remaining slots with DIFFERENT scenes. The final card needs variety: never include two near-duplicate shots.'
           + ' The images are numbered 1..N. Reply with ONLY a JSON object: '
           + '{"reject":[<1-based indices of images that are not this recipe>, may be empty], '
           + '"ranked":[<1-based image indices, best first, excluding rejected ones>], '
-          + '"crops":{"<index>":{"anchor":"top|center|bottom","bias":"left|center|right"}}} '
-          + 'where crops tells, for each ranked image, where to center a SQUARE crop that keeps the dish.'
+          + '"crops":{"<index>":{"anchor":"top|center|bottom","bias":"left|center|right","zoom":<0.85..1, default 1>}}, '
+          + '"blurry":[<1-based indices of frames with motion blur, double edges, or transition smear — may be empty>], '
+          + '"serving": <the 1-based position in this chunk that best shows the dish sliced/cut and plated, or 0 if none>} '
+          + 'where crops tells, for each ranked image, where to place the SQUARE crop. The square is the largest possible: use zoom 1 (or omit it) '
+          + 'by default and position it to keep the entire dish visible. When a watermark, logo or text overlay sits on one side of a frame, '
+          + 'shift the square AWAY from that side (via x/y) so the overlay is excluded while the dish stays as centered as possible. '
+          + 'Zoom may only SLIGHTLY tighten the crop (0.85 to 1) to shave off an edge overlay or distraction; never a deep zoom and never cut through the dish itself. '
+          + 'BLUR IS A HARD RULE: any frame with motion blur, double edges, or transition smear MUST be listed in "blurry" (these are discarded entirely), '
+          + 'even when it otherwise shows the dish.'
           + '\n\n' + contextLines
         const content = [{ type: 'text', text: prompt }]
         for (const m of chunk) {
@@ -2138,7 +2193,7 @@ export function apply(ctx, rawConfig = {}) {
         const res = await fetch(`${cfg.openrouterBaseUrl}/chat/completions`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: cfg.ocrModel, messages: [{ role: 'user', content }] }),
+          body: JSON.stringify({ model: cfg.photoModel, provider: { sort: 'latency' }, messages: [{ role: 'user', content }] }),
           signal: exec.signal,
         })
         const payload = await res.json().catch(() => ({}))
@@ -2150,13 +2205,19 @@ export function apply(ctx, rawConfig = {}) {
             ? parsed.reject.map(Number).filter((k) => Number.isInteger(k))
             : [],
         )
+        const blurry = new Set(
+          Array.isArray(parsed.blurry)
+            ? parsed.blurry.map(Number).filter((k) => Number.isInteger(k))
+            : [],
+        )
+        const isProtected = (k) => k >= 1 && k <= chunk.length && protectedSet.has(chunk[k - 1].index + 1)
         let order = chunk.map((m) => m.index + 1)
         if (Array.isArray(parsed.ranked)) {
           order = parsed.ranked
             .map(Number)
-            .filter((k) => Number.isInteger(k) && !rejected.has(k) && chunk.some((m) => m.index + 1 === k))
-        } else if (rejected.size > 0) {
-          order = order.filter((k) => !rejected.has(k))
+            .filter((k) => Number.isInteger(k) && k >= 1 && k <= chunk.length && (!rejected.has(k) || isProtected(k)) && (!blurry.has(k) || isProtected(k)))
+        } else if (rejected.size > 0 || blurry.size > 0) {
+          order = order.filter((k) => (!rejected.has(k) || isProtected(k)) && (!blurry.has(k) || isProtected(k)))
         }
         // A degenerate model reply (everything rejected, or indices outside the
         // chunk) must not empty the ranking: keep the chunk's input order instead.
@@ -2167,13 +2228,19 @@ export function apply(ctx, rawConfig = {}) {
             if (v && typeof v === 'object' && chunk[kk - 1]) cropHints[chunk[kk - 1].index + 1] = v
           }
         }
-        return order
+        let servingPick = null
+        const sp = Number(parsed.serving)
+        if (Number.isInteger(sp) && sp >= 1 && sp <= chunk.length && !rejected.has(sp) && !blurry.has(sp)) {
+          servingPick = chunk[sp - 1].index + 1
+        }
+        return { order, serving: servingPick }
       }
       const champions = async (items) => {
         if (items.length <= 8) {
           try {
-            const order = await rankChunk(items)
-            return order.map((k) => items[k - 1]).filter(Boolean)
+            const res = await rankChunk(items)
+            if (res.serving) servingCandidates.add(res.serving)
+            return res.order.map((k) => items[k - 1]).filter(Boolean)
           } catch (error) {
             ctx.logger?.warn(`recipe-extractor: photo chunk ranking failed, keeping input order: ${error.message}`)
             return items.slice()
@@ -2182,47 +2249,137 @@ export function apply(ctx, rawConfig = {}) {
         const chunks = []
         for (let i = 0; i < items.length; i += 8) chunks.push(items.slice(i, i + 8))
         const finalists = []
-        for (const chunk of chunks) {
-          let best = chunk.slice(0, 2)
-          try {
-            const order = await rankChunk(chunk)
-            best = order.map((k) => chunk[k - 1]).filter(Boolean).slice(0, 2)
-          } catch (error) {
-            ctx.logger?.warn(`recipe-extractor: photo chunk ranking failed, keeping first two: ${error.message}`)
-          }
-          finalists.push(...best)
+        // First round dominates the cost: rank the chunks in parallel waves
+        // (photoParallel) to stay under provider burst limits while cutting latency.
+        const concurrency = Math.max(1, Math.min(Number(cfg.photoParallel) || 8, 16))
+        for (let wave = 0; wave < chunks.length; wave += concurrency) {
+          const batch = chunks.slice(wave, wave + concurrency)
+          const results = await Promise.all(batch.map(async (chunk) => {
+            let best = chunk.slice(0, 2)
+            try {
+              const res = await rankChunk(chunk)
+              const top = res.order.map((k) => chunk[k - 1]).filter(Boolean).slice(0, 2)
+              const srv = res.serving ? chunk.find((m) => m.index + 1 === res.serving) : null
+              if (srv) servingCandidates.add(srv.index + 1)
+              best = [...top]
+              if (srv && !top.includes(srv)) best.push(srv)
+            } catch (error) {
+              ctx.logger?.warn(`recipe-extractor: photo chunk ranking failed, keeping first two: ${error.message}`)
+            }
+            return best
+          }))
+          for (const best of results) finalists.push(...best)
         }
         return champions(finalists)
       }
       ranked = (await champions(meta)).map((m) => m.index + 1)
+      // Protected images (e.g. the video thumbnail) always lead the ranking.
+      const protectedOrder = []
+      for (const idx of protectedSet) {
+        if (meta.some((m) => m.index + 1 === idx) && !protectedOrder.includes(idx)) protectedOrder.push(idx)
+      }
+      ranked = [...protectedOrder, ...ranked.filter((k) => !protectedOrder.includes(k))]
+      const isServing = (k) => servingCandidates.has(k)
 
-      // Prepare the top candidates from the ORIGINAL images, skipping any that are
-      // near-identical to an already-selected one (diversity guard, belt and braces).
+      // Finalize: ONE model call assembles the whole card — keeps visually distinct
+      // shots (thumbnail always first, best serving shot always included), drops
+      // overlay-bearing images, and gives every kept image a crop that excludes
+      // text/watermark/drawings. No forced backfill: fewer entries when the video
+      // lacks distinct clean shots.
+      if (ranked.length > 1) {
+        const finInput = ranked.slice(0, Math.min(12, ranked.length))
+        // Serving frames must be visible to the Finalize call even when they lost
+        // their ranking chunk, so the serving rule can be enforced.
+        const servingMeta = meta.filter((m) => servingCandidates.has(m.index + 1))
+        for (const m of servingMeta) {
+          if (!finInput.includes(m.index + 1)) finInput.push(m.index + 1)
+        }
+        const finInputCapped = finInput.slice(0, Math.min(16, finInput.length))
+        const entries = finInputCapped.map((k) => meta.find((m) => m.index + 1 === k)).filter(Boolean)
+        try {
+          const protectedPos = protectedOrder.map((p) => finInput.indexOf(p) + 1).filter((x) => x >= 1)
+          const content = [{
+            type: 'text',
+            text:
+              'You are finalizing a photo card for this recipe.'
+              + (args.hint ? ` The dish is: ${String(args.hint)}.` : '')
+              + ` The ${entries.length} images below are ranked candidates. `
+              + (protectedPos.length > 0 ? `Image ${protectedPos.join(', ')} is the recipe's official thumbnail: it MUST be kept, and given a crop that excludes any text/watermark/drawing. ` : '')
+              + (servingCandidates.size > 0 ? 'At least one of the marked serving candidates must be kept: pick the best shot of the dish sliced/cut and plated. ' : '')
+              + 'Return ONLY a JSON object: {"keep": [<1-based positions to keep, best first>], "recrop": {"<position>": {"x": <0..1 square center>, "y": <0..1>, "zoom": <0.85..1>}}}. Rules: '
+              + '1) treat two images as duplicates ONLY when they show the same angle and framing; a different angle or composition is a DIFFERENT option and should be kept; '
+              + '2) a whole-dish shot and a sliced/served-on-a-plate shot are NOT duplicates — keep both when both are good; '
+              + '3) for images with visible text, watermark or drawing: if a different square position can exclude the overlay, put that crop in "recrop"; otherwise drop the image (except the thumbnail); '
+              + '4) prefer finished-dish shots; the list may contain fewer entries than the images shown.',
+          }]
+          for (const m of entries) {
+            content.push({ type: 'image_url', image_url: { url: await dataUri(path.join(previewsDir, `p${m.index + 1}.jpg`), 'image/jpeg') } })
+          }
+          const res = await fetch(`${cfg.openrouterBaseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: cfg.photoModel, provider: { sort: 'latency' }, messages: [{ role: 'user', content }] }),
+            signal: exec.signal,
+          })
+          const payload = await res.json().catch(() => ({}))
+          if (!res.ok) throw new Error(payload?.error?.message || `${res.status} ${res.statusText}`)
+          const parsed = parseJsonLoose(payload.choices?.[0]?.message?.content ?? '')
+          if (parsed && Array.isArray(parsed.keep)) {
+            for (const [posStr, crop] of Object.entries(parsed.recrop && typeof parsed.recrop === 'object' ? parsed.recrop : {})) {
+              const pos = Number(posStr)
+              if (pos >= 1 && pos <= entries.length && crop && typeof crop === 'object') {
+                cropHints[entries[pos - 1].index + 1] = crop
+              }
+            }
+            let keptList = parsed.keep
+              .map(Number)
+              .filter((k) => Number.isInteger(k) && k >= 1 && k <= entries.length)
+              .map((k) => entries[k - 1].index + 1)
+            // Protected images (the thumbnail) always LEAD the card.
+            const keptProtected = protectedOrder.filter((p) => keptList.includes(p))
+            keptList = [...keptProtected, ...keptList.filter((k) => !keptProtected.includes(k))]
+            // Enforce the serving-shot rule: if the model's keep list contains no
+            // serving frame, insert the best-ranked one right after the thumbnail.
+            if (servingCandidates.size > 0 && !keptList.some(isServing)) {
+              const bestServing = ranked.find(isServing) ?? (servingMeta[0] ? servingMeta[0].index + 1 : null)
+              if (bestServing && !keptList.includes(bestServing)) keptList.splice(1, 0, bestServing)
+            }
+            ranked = keptList
+          }
+        } catch (error) {
+          ctx.logger?.warn(`recipe-extractor: photo finalize call failed, keeping ranking: ${error.message}`)
+        }
+      }
+
+      // Prepare the top candidates from the ORIGINAL images with their model crops
+      // (distinctness is already guaranteed by the dedup + the finalize call).
       const maxSize = Number(cfg.photoMaxSize) || 1600
       const quality = Number(cfg.photoQuality) || 3
       const outDir = path.join(workDir, 'out')
       await fsp.mkdir(outDir, { recursive: true })
-      const hashCache = new Map()
-      const hashOf = async (file) => {
-        if (!hashCache.has(file)) {
-          hashCache.set(file, await dhash(file, exec).catch(() => null))
-        }
-        return hashCache.get(file)
-      }
-      const selectedHashes = []
       const candidates = []
       for (const idx1 of ranked) {
         if (candidates.length >= maxCount) break
         const m = meta.find((x) => x.index + 1 === idx1)
         if (!m) continue
-        const h = await hashOf(m.src)
-        if (h !== null && selectedHashes.some((s) => s !== null && popcount(s ^ h) <= DUP_DISTANCE)) continue
         const hintCrop = cropHints[idx1] || {}
-        const anchor = ['top', 'center', 'bottom'].includes(hintCrop.anchor) ? hintCrop.anchor : 'center'
-        const bias = ['left', 'center', 'right'].includes(hintCrop.bias) ? hintCrop.bias : 'center'
-        const size = Math.min(m.width, m.height)
-        const x = bias === 'left' ? 0 : bias === 'right' ? m.width - size : Math.round((m.width - size) / 2)
-        const y = anchor === 'top' ? 0 : anchor === 'bottom' ? m.height - size : Math.round((m.height - size) / 2)
+        const zoomRaw = Number(hintCrop.zoom)
+        const zoom = zoomRaw > 0 && zoomRaw <= 1 ? Math.min(Math.max(zoomRaw, 0.85), 1) : 1
+        const size = Math.max(1, Math.round(Math.min(m.width, m.height) * zoom))
+        const fracX = Number(hintCrop.x)
+        const fracY = Number(hintCrop.y)
+        let x
+        let y
+        if (fracX >= 0 && fracX <= 1 && fracY >= 0 && fracY <= 1) {
+          // Fractional crop centers (qwen4-style): x/y are the square's center, 0..1.
+          x = Math.min(Math.max(Math.round(fracX * m.width - size / 2), 0), m.width - size)
+          y = Math.min(Math.max(Math.round(fracY * m.height - size / 2), 0), m.height - size)
+        } else {
+          const anchor = ['top', 'center', 'bottom'].includes(hintCrop.anchor) ? hintCrop.anchor : 'center'
+          const bias = ['left', 'center', 'right'].includes(hintCrop.bias) ? hintCrop.bias : 'center'
+          x = bias === 'left' ? 0 : bias === 'right' ? m.width - size : Math.round((m.width - size) / 2)
+          y = anchor === 'top' ? 0 : anchor === 'bottom' ? m.height - size : Math.round((m.height - size) / 2)
+        }
         const rank = candidates.length + 1
         const out = path.join(outDir, `candidate-${rank}.jpg`)
         await runChild(cfg.ffmpegPath, [
@@ -2232,11 +2389,10 @@ export function apply(ctx, rawConfig = {}) {
         ], { signal: exec.signal, timeoutMs: 180000 })
         const stat = await fsp.stat(out)
         const dims = await probe(out, exec)
-        candidates.push({ rank, index: m.index + 1, path: out, width: dims.width, height: dims.height, bytes: stat.size })
-        selectedHashes.push(h)
+        candidates.push({ rank, index: m.srcIdx, path: out, width: dims.width, height: dims.height, bytes: stat.size })
       }
       if (candidates.length === 0) throw new Error('no candidates could be prepared')
-      return { outputDir: outDir, candidates, ranked: candidates.map((c) => c.index), model: cfg.ocrModel }
+      return { outputDir: outDir, candidates, ranked: candidates.map((c) => c.index), model: cfg.photoModel }
     },
   })
 

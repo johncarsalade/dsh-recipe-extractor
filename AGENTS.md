@@ -111,10 +111,19 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   for now — no parsing of qualifiers or packaged amounts.
 - `recipe_collect_web_photos` — raw-HTML harvest (og:image, schema.org, `<img>`) with
   structural digests per candidate; URL canonicalization + dHash dedup.
-- `recipe_prepare_photo_candidates` — vision ranking with digest-based rejection of
-  related-recipe cards / branding / icons / screenshots; chunked champion-rounds ranking
-  (chunks of 8, top 2 per chunk re-ranked) so up to 64 candidates are all considered;
-  smart square crop, ≤1600 px, diversity guard; returns `candidate-N <- input image M`.
+- `recipe_prepare_photo_candidates` — the simplified photo pipeline: dHash dedup
+  (DUP_DISTANCE 10, parallel waves) → previews → champions ranking (chunks of 8,
+  parallel waves of `photoParallel`, qwen/qwen4-35b-a3b latency-routed; reject/blurry/
+  ranked/crops per chunk) → thumbnail prepended → ONE Finalize call on the top 12 that
+  assembles the whole card (keeps distinct shots by angle/framing, whole-dish vs
+  sliced/served are different scenes, drops overlay-bearing images, gives every kept
+  image a crop excluding text/watermark/drawings, `protectedIndices` always kept;
+  serving shots are DISCOVERED per chunk (each chunk returns its best sliced/plated
+  shot, advanced through the rounds) and one must be on the card, enforced by inserting
+  the best-ranked discovered serving shot right after the thumbnail; no forced
+  backfill) → crop loop
+  (largest square × zoom clamped 0.85–1, x/y or anchor/bias, ≤1600 px); returns
+  `candidate-N <- input image M`.
 - `recipe_write_paprika_yaml` — canonical YAML writer (rules above).
 
 ## Relations to other plugins
@@ -160,9 +169,17 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 ## Config defaults (plugin row config)
 
 `asrModel` qwen/qwen3-asr-1.7b · `ocrModel` perceptron/perceptron-mk1 ·
+`photoModel` qwen/qwen4-35b-a3b (photo ranking) ·
+`photoParallel` 8 (first-round ranking chunks in parallel waves; latency-routed via `provider.sort: latency`) ·
 `ytDlpPath` yt-dlp ·
 `tempDir` .recipe-extractor · `outputDir` recipes · `photoMaxSize` 1600 ·
-`photoMaxCount` 4 · `photoQuality` 3 · `ffmpegPath` ffmpeg · `ffprobePath` ffprobe ·
+`photoMaxCount` 5 (thumbnail + up to 4 more) · `photoQuality` 3 · `ffmpegPath` ffmpeg · `ffprobePath` ffprobe ·
 `frameScale` 1280 · `sheetScale` 480 · `browserUseBaseUrl` https://api.browser-use.com ·
 `browserUseModel` bu-4.0-mini · `browserUseReasoning` low · `browserUseMaxWaitSec` 240 ·
 `browserUseEnabled` true · `browserUseProxyCountryCode` null (direct; retries once via `us` on failure).
+
+## Backlog (user may revisit)
+
+- Invariant test script for the photo pipeline (pure-logic unit tests + a fixture smoke check).
+- Re-run the web photo regression pages (recipetineats antipasto-chickpea-salad, joshuaweissman tonkatsu) after the pipeline refactor.
+- DUP_DISTANCE as a config knob: declined by the user — keep as a constant.

@@ -73,7 +73,7 @@ disable step). Untested in this DSH version — verify before relying on it.
 | `recipe_browser_dual_units` | Get both unit systems for a web recipe via Browser Use (paid, ~cents per use): finds the toggle, captures before/after ingredient lists, validates, returns `found: false` with a reason on any failure (soft-skip). Runs on a direct connection by default; a blocked attempt retries once through the residential proxy. |
 | `recipe_canonicalize_ingredients` | Canonical-line producer for every recipe: metric-first lines (`X g` solids, `X g / Y ml` liquids), typography normalized, computed Canadian references for liquids (250-ml cup, US Tbsp/tsp); imperial volume/weight lines get metric from the bundled ExactCup/units data; metric and non-English lines pass through with typography only. |
 | `recipe_collect_web_photos` | Harvest candidate dish-photo URLs from a recipe page (og:image, schema.org, `<img>`) with structural digests, download them, and dedup near-identical variants (URL canonicalization + perceptual hash). |
-| `recipe_prepare_photo_candidates` | Vision-ranked photo candidates: rejects related-recipe cards, branding, icons and other non-dish images (pixels + structural digests), then square crop (model-chosen region), 1600 px cap, JPEG. |
+| `recipe_prepare_photo_candidates` | Vision-ranked photo card (qwen4, latency-routed, parallel chunks): dedup → ranking → one Finalize call that keeps distinct, overlay-free shots (thumbnail always first, serving shot discovered per chunk and enforced), largest-square crops with optional slight zoom, ≤1600 px. Accepts a frames directory in `images`. |
 | `recipe_youtube_info` | yt-dlp metadata for a YouTube video/Short: title, full description (inline, uncapped), thumbnail, videoId, duration, the video's `language`, and the chosen subtitle track (`subtitleTrack` + `subtitleTrackUrl`). |
 | `recipe_subtitle_to_text` | Shared subtitle converter for both video sources: SRT/VTT (local path or URL, with Apify auth for RedNote kvUrls) → cue-line text saved to a `.txt` file. |
 | `recipe_youtube_download` | yt-dlp download: best ≤1080p short-side video + audio merged to mp4; `videoId` from `recipe_youtube_info` names the file; fail-fast on missing binary or bot checks. |
@@ -108,12 +108,14 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
   config:
     asrModel: qwen/qwen3-asr-1.7b
     ocrModel: perceptron/perceptron-mk1
+    photoModel: qwen/qwen4-35b-a3b  # photo ranking
+    photoParallel: 8  # ranking chunks in parallel waves
     openrouterBaseUrl: https://openrouter.ai/api/v1
     ytDlpPath: yt-dlp            # YouTube metadata + downloads
     tempDir: .recipe-extractor   # media work files, relative to the session workspace
     outputDir: recipes           # YAML output, relative to the session workspace
     photoMaxSize: 1600           # max photo edge in px before base64
-    photoMaxCount: 4             # photo candidates presented to the user
+    photoMaxCount: 5             # thumbnail + up to 4 more shots
     photoQuality: 3              # ffmpeg JPEG quality for photos (~90%)
     browserUseBaseUrl: https://api.browser-use.com
     browserUseModel: bu-4.0-mini # Browser Use agent model for dual units
