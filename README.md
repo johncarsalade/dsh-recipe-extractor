@@ -4,7 +4,7 @@ A native DeepSeek Harness plugin that extracts recipes from Xiaohongshu (RedNote
 
 ## How it works
 
-1. **Xiaohongshu link** — the plugin's `apify` MCP connection runs the [RedNote note detail scraper](https://apify.com/zen-studio/rednote-note-detail-scraper) on Apify and reads the note title, description, SRT subtitles, and video.
+1. **Xiaohongshu link** — `recipe_rednote_info` resolves the share link and reads the note with local yt-dlp (free, no Apify, no cookies): title, description, full-resolution cover, original video stream, and SRT subtitles.
    - When the description already contains a complete ingredient list and detailed steps, the media pipeline is skipped (the SRT is still merged when available).
    - Otherwise the video is downloaded and processed in parallel: audio transcription with OpenRouter's `qwen/qwen3-asr-1.7b` (only when no SRT is available) and frame OCR with `perceptron/perceptron-mk1`, which first judges which frames carry recipe text and then transcribes them.
 2. **Web page or pasted text** — the main agent reads the page/text directly (Chinese, English, French, and other languages; the source language is always preserved).
@@ -25,7 +25,7 @@ refs:
   RECIPE_EXTRACTOR_BROWSER_USE_API_KEY: <Browser Use API key (X-Browser-Use-API-Key), optional> 
 ```
 
-Create a dedicated Apify token (the MCP row uses it for the RedNote scraper) and a dedicated OpenRouter key with a spend limit. The Browser Use key enables the dual-units feature; without it the tool soft-skips with a `missing-key` reason. YouTube metadata and video downloads run locally via yt-dlp (no key needed). The store hot-reloads; changes take effect on the next request.
+Create a dedicated Apify token (used only by the web flow's `recipe_fetch_web_text`) and a dedicated OpenRouter key with a spend limit. The Browser Use key enables the dual-units feature; without it the tool soft-skips with a `missing-key` reason. RedNote and YouTube metadata and video downloads all run locally via yt-dlp (no key needed). The store hot-reloads; changes take effect on the next request.
 
 ## Requirements
 
@@ -63,7 +63,7 @@ disable step). Untested in this DSH version — verify before relying on it.
 
 | Tool | Purpose |
 | --- | --- |
-| `recipe_download_media` | Download video/subtitle files (attaches the Apify token for `*.apify.com` hosts). |
+| `recipe_download_media` | Download video/subtitle files from a URL into the plugin temp folder (plain fetch). |
 | `recipe_probe_media` | ffprobe summary: duration, streams, codecs, dimensions. |
 | `recipe_extract_audio` | 16 kHz mono WAV extraction for ASR. |
 | `recipe_extract_frames` | Frame sampling + 4×4 contact sheets for OCR judging. |
@@ -75,7 +75,7 @@ disable step). Untested in this DSH version — verify before relying on it.
 | `recipe_collect_web_photos` | Harvest candidate dish-photo URLs from a recipe page (og:image, schema.org, `<img>`) with structural digests, download them, and dedup near-identical variants (URL canonicalization + perceptual hash). |
 | `recipe_prepare_photo_candidates` | Vision-ranked photo card (qwen4, latency-routed, parallel chunks): dedup → ranking → one Finalize call that keeps distinct, overlay-free shots (thumbnail always first, serving shot discovered per chunk and enforced), largest-square crops with optional slight zoom, ≤1600 px. Accepts a frames directory in `images`. |
 | `recipe_youtube_info` | yt-dlp metadata for a YouTube video/Short: title, full description (inline, uncapped), thumbnail, videoId, duration, the video's `language`, and the chosen subtitle track (`subtitleTrack` + `subtitleTrackUrl`). |
-| `recipe_subtitle_to_text` | Shared subtitle converter for both video sources: SRT/VTT (local path or URL, with Apify auth for RedNote kvUrls) → cue-line text saved to a `.txt` file. |
+| `recipe_subtitle_to_text` | Shared subtitle converter for both video sources: SRT/VTT/json3 (local path or URL) → cue-line text saved to a `.txt` file; consecutive duplicate lines collapsed. |
 | `recipe_youtube_download` | yt-dlp download: best ≤1080p short-side video + audio merged to mp4; `videoId` from `recipe_youtube_info` names the file; fail-fast on missing binary or bot checks. |
 | `recipe_write_paprika_yaml` | Validate, normalize to the standard format, and save the Paprika YAML file (optional base64 `photo:` via `photoPath`). |
 
@@ -131,7 +131,7 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
 
 ## Troubleshooting
 
-- **`apify` MCP tools missing / waiting for credentials** — check `RECIPE_EXTRACTOR_APIFY_TOKEN` in the credential store; the MCP row resolves it at connection time (the same row serves both the RedNote and YouTube scrapers).
+- **`recipe_rednote_info` fails** — "share link could not be resolved" = expired/private link; "RedNote metadata failed" = the note page was blocked (rare; retry later); "yt-dlp not found" = `brew install yt-dlp`.
 - **`recipe_youtube_info` / `recipe_youtube_download` fail** — yt-dlp missing (`brew install yt-dlp`) or a YouTube bot check (retry later); the error is relayed as-is.
 - **`recipe_fetch_web_text` fails** — the Apify run's error is reported directly (quota, actor outage, timeouts). It is deliberate that the tool has no fallback; fix the Apify-side cause or report it.
 - **`recipe_browser_dual_units` returns `found: false`** — soft-skip by design; the reason is in the tool result (`missing-key` — add `RECIPE_EXTRACTOR_BROWSER_USE_API_KEY`; `no-toggle`, `no-change`, `validation-failed`, `timeout`, `credits`, `auth`…). The recipe continues with single-system ingredients and the final summary notes it.

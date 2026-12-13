@@ -2,17 +2,3 @@
     - id: recipe-extractor
       name: '@local/dsh-recipe-extractor'
       config: {}
-    - id: dsh-plugin-image-tools
-      name: dsh-plugin-image-tools
-    - id: apify-mcp
-      name: '@deepseek-ai/dsh-mcp-client'
-      inject: [credentials]
-      config:
-        serverName: apify
-        transport: streamable-http
-        url: 'https://mcp.apify.com?tools=zen-studio/rednote-note-detail-scraper&telemetry-enabled=false'
-        expandTemplates: true
-        headers:
-          Authorization: 'Bearer ${credential:RECIPE_EXTRACTOR_APIFY_TOKEN}'
-        toolCallTimeoutMs: 300000
-        failOnStartupError: false

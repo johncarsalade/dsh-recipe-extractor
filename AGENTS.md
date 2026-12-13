@@ -12,7 +12,7 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 | --- | --- |
 | `index.js` | Host plugin: all tools (no `@deepseek-ai/*` imports — services via `ctx` only) |
 | `SKILL.md` | The `recipe-extractor` skill: orchestration rules the main agent follows (read at apply time) |
-| `cordis.patch.yml` | Bundle patch: the `recipe-extractor` row, the `dsh-plugin-image-tools` row (declared dependency), and the `apify-mcp` MCP row (RedNote scraper; YouTube uses local yt-dlp) |
+| `cordis.patch.yml` | Bundle patch: only the `recipe-extractor` row (image-tools comes from its own composed bundle) |
 | `package.json` | Bundle manifest (`dsh.bundle`), exports, files |
 | `README.md` | Human docs; keep in sync with tool changes |
 | `icon.png` | Plugin icon (exact Paprika artwork, private use only) |
@@ -36,14 +36,18 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   but **never written**; collision → `-2`, `-3` suffixes; optional `photo:` via
   `photoPath` (base64, ≤2.5 MB).
 - **Secrets live in the DSH credential store** (`~/.dsh/.credentials.yaml`), never in
-  config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN` (RedNote scraper via the MCP row),
+  config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN` (the web flow's `recipe_fetch_web_text` only),
   `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`, `RECIPE_EXTRACTOR_BROWSER_USE_API_KEY` (optional;
   dual units soft-skip without it).
 - **Fail fast** — no silent fallbacks. `recipe_fetch_web_text` throws on any Apify error
   and the skill reports it to the user without improvising alternatives.
-- **The apify-mcp MCP row is deliberately narrow** (scraper actors only, no `actors`
-  category). Research actor schemas via public APIs / docs during development — never by
-  re-widening the row casually.
+- **RedNote is fully local (yt-dlp), no MCP row**: `recipe_rednote_info` resolves the
+  share link (the redirect's `Location` carries the item id + `xsec_token`), fetches the
+  note via yt-dlp (our only HTTP client that passes RedNote's TLS gate), returns the
+  common evidence, and the page's `__INITIAL_STATE__` is parsed only for the subtitle
+  tracks (`source` → `zh-CN` rule). Video choice: the pre-transcode "direct" stream when
+  present, else the HD transcode. Only share links (`xhslink.cn` / `xhslink.com`) are
+  supported — keep it simple.
 - **Photo card language:** the agent writes the question and option labels in the
   language of the conversation.
 - **Casing**: recipe titles in title case per the language's native convention (English
@@ -62,17 +66,22 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 
 ## Tool inventory
 
+- `recipe_rednote_info` — the local RedNote scraper: resolves the share link → canonical
+  xiaohongshu.com URL with `xsec_token` → `--dump-single-json` (title/desc/full-res cover
+  from `thumbnails[0]`/video formats, direct stream preferred) → `--write-pages` for the
+  subtitle tracks (`source` → `zh-CN`); returns `{title, description, coverImageUrl,
+  videoUrl, videoWidth/Height/DurationSec, subtitleTrack, subtitleUrl}`.
 - `recipe_youtube_info` — yt-dlp `--dump-single-json`: title, full description (inline,
   uncapped), thumbnail, videoId, duration, `language`; subtitle selection inside the tool
   (manual tracks first, then auto tracks matching the `language` field), returned as
   `subtitleTrack` (label) + `subtitleTrackUrl`.
 - `recipe_subtitle_to_text` — the shared subtitle converter for BOTH video sources:
-  url/path + auth (none/apify/auto) → cue-line text (one line per cue, timings stripped),
-  saved to `<tempDir>/subtitles/<name>.subtitles.txt`; the agent reads the file.
+  url/path → cue-line text (one line per cue, timings stripped, consecutive duplicates
+  collapsed), saved to `<tempDir>/subtitles/<name>.subtitles.txt`; the agent reads the file.
 - `recipe_youtube_download` — yt-dlp download, best ≤1080p short-side + audio merged to
   mp4; `videoId` (from `recipe_youtube_info`) names the output; fail-fast on missing
   binary or YouTube bot checks.
-- `recipe_download_media`, `recipe_probe_media`, `recipe_extract_audio`,
+- `recipe_download_media` (plain fetch, no auth), `recipe_probe_media`, `recipe_extract_audio`,
   `recipe_extract_frames` — media pipeline (ffmpeg, 16 kHz mono WAV; frames with
   even-spread sampling: effective interval = max(`minIntervalSec`, span/`maxFrames`),
   optional `headSec`/`tailSec` windows merged on overlap; 4×4 contact sheets).
@@ -129,40 +138,39 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 
 ## Relations to other plugins
 
-- **`dsh-plugin-image-tools`** (user's fork): installed in the profile from the pinned
-  GitHub tag (`github:johncarsalade/dsh-plugin-image-tools#v0.7.4-ours.2`), with the fork
-  bundle's own row disabled; this bundle's patch row (`id: dsh-plugin-image-tools` in
-  `cordis.patch.yml`) is the single enabled provider of the entry. The `dependencies`
-  entry in `package.json` documents the coupling (link-installed bundle dependencies are
-  not propagated into the profile in this DSH version). Coupling remains by tool name in
-  SKILL.md prose only — our code never imports it, and `ask_user_choice` is always
-  available. To bump the fork: release a new `-ours.N` tag, reinstall the profile bundle
-  from the new tag via `plugin_manager` (`install_bundle github:…#v<tag>`), update the
-  pin here, and redeploy this bundle.
-  **Clean install (tested):** install this bundle, then `install_bundle
-  github:johncarsalade/dsh-plugin-image-tools#v<tag>`, then `set_bundle
-  dsh-plugin-image-tools enabled=false` (fork's row yields to our patch row), set
-  credentials, restart. **Single-command (untested):** once this bundle is published
-  to a Git repo, `install_bundle github:<you>/dsh-recipe-extractor#<tag>` should fetch
-  the declared dependency automatically (no fork bundle entry); verify before relying
-  on it.
-- **`apify-mcp` row** (`@deepseek-ai/dsh-mcp-client`, scraper-only URL): serves the
-  RedNote scraper (`mcp__apify__zen-studio--rednote-note-detail-scraper`) plus the
-  auto-added run/dataset/abort helpers. **YouTube uses local yt-dlp instead of Apify**:
-  `recipe_youtube_info` (dump-json metadata + subtitle selection) and
-  `recipe_youtube_download` (≤1080p short side, merged mp4). Subtitle selection (shared
+- **`dsh-plugin-image-tools`** (user's fork): its own bundle, installed in the profile
+  from the pinned GitHub tag (`github:johncarsalade/dsh-plugin-image-tools#v0.7.4-ours.2`)
+  and composed directly via `dsh.profile.bundles` (0.3.0-rc.1 model: every bundle provides
+  its own row — our bundle declares ONLY `recipe-extractor`). The `dependencies` entry in
+  `package.json` documents the coupling and makes the plugin manager fetch the fork on
+  install. Coupling remains by tool name in SKILL.md prose only — our code never imports
+  it, and `ask_user_choice` is always available. To bump the fork: release a new `-ours.N`
+  tag, reinstall the profile bundle from the new tag via `plugin_manager`
+  (`install_bundle github:…#v<tag>`), update the pin here, and reload this bundle.
+  **Install notes (0.3.0-rc.1):** the old "single enabled provider" arrangement (fork row
+  disabled, our patch row providing the entry) is obsolete. Ensure the image-tools bundle
+  is present in `dsh.profile.bundles`; a GitHub install of this bundle should fetch the
+  declared dependency — whether it auto-adds it to the bundles list is UNVERIFIED, so the
+  install docs must say "install the fork bundle too" until proven.
+- **No MCP row anymore**: RedNote was migrated off the Apify MCP client entirely — the
+  `apify-mcp` row is removed from `cordis.patch.yml`. RedNote now uses local yt-dlp
+  (`recipe_rednote_info`, direct stream preferred) and YouTube uses `recipe_youtube_info`
+  + `recipe_youtube_download` (≤1080p short side, merged mp4). Subtitle selection (shared
   video rule): creator/original subtitles first, then auto tracks in the video's own
   language — RedNote: `source` → `zh-CN` → empty; YouTube: manual `subtitles` →
-  `automatic_captions` matching the `language` field → empty. RedNote free-plan behavior:
-  never request `downloadCovers`; the cover comes from `images[0].url_original`.
+  `automatic_captions` matching the `language` field → empty. Apify remains ONLY for the
+  web flow: `recipe_fetch_web_text` calls the Apify REST API directly with
+  `RECIPE_EXTRACTOR_APIFY_TOKEN`.
 
 ## Development workflow
 
 1. Edit files in the workspace bundle directory (the profile install is a **link**).
 2. `node --check index.js` (and `client.js` if present) before deploying.
-3. Redeploy with `plugin_manager`: `remove_bundle @local/dsh-recipe-extractor` then
-   `install_bundle <absolute bundle dir>` — required to reload the module generation and
-   the skill (the skill is read from SKILL.md at apply time).
+3. Redeploy (0.3.0-rc.1, link install): after editing, reload via
+   `plugin_manager set_plugin` on the `include:recipe-extractor` entry with `enabled: true`
+   (the documented in-place reload), or restart the app — the link picks up the on-disk
+   files. Avoid `remove_bundle` and hand-editing the profile's `package.json` (its pnpm
+   operations rewrite `dsh.profile.bundles` and can drop the bundle from the composition).
 4. Test against the known regression pages: recipetineats antipasto-chickpea-salad
    (photos retained) and joshuaweissman tonkatsu (related-recipe column rejected).
 5. Update `README.md` (and this file) in the same change.
@@ -181,6 +189,12 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 
 ## Backlog (user may revisit)
 
+- **Filesystem organization for the plugin's work files (important — user wants to design this properly).**
+  Current state: downloads, frames, page dumps and photo outputs all land under `.recipe-extractor/`
+  with flat per-note naming (e.g. `<tempDir>/rednote/*.dump`, `<tempDir>/<name>.mp4`), which already
+  caused one bug (stale page dumps picked up for the wrong note). Goal: a structured per-run staging
+  system (run-id scoped dirs, lifecycle/cleanup rules, collision-free naming) applied to
+  `recipe_download_media`, the RedNote page dumps, frames, subtitles and photo candidates.
 - Invariant test script for the photo pipeline (pure-logic unit tests + a fixture smoke check).
 - Re-run the web photo regression pages (recipetineats antipasto-chickpea-salad, joshuaweissman tonkatsu) after the pipeline refactor.
 - DUP_DISTANCE as a config knob: declined by the user — keep as a constant.

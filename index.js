@@ -17,6 +17,7 @@ import { promises as fsp } from 'node:fs'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import path from 'node:path'
+import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -102,11 +103,11 @@ function collapseSpace(text) {
 /** Convert SRT/VTT content to one cue per line: timings, cue numbers and headers stripped. */
 function normalizeSubtitle(raw) {
   const trimmed = String(raw).trim()
+  let lines = []
   // YouTube json3 payloads: one cue line per event, utf8 segments joined.
   if (trimmed.startsWith('{') && trimmed.includes('"segs"')) {
     try {
       const j = JSON.parse(trimmed)
-      const lines = []
       for (const ev of j.events || []) {
         if (Array.isArray(ev.segs)) {
           const text = ev.segs.map((sg) => (sg && typeof sg.utf8 === 'string' ? sg.utf8 : '')).join('')
@@ -114,19 +115,25 @@ function normalizeSubtitle(raw) {
           if (text) lines.push(text)
         }
       }
-      return lines.join('\n')
     } catch { /* fall through to the SRT/VTT path */ }
   }
-  return String(raw)
-    .replace(/\r/g, '')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l !== '' && !/^\d{1,4}$/.test(l) && !/-->/.test(l) && !/^(WEBVTT|NOTE|STYLE|REGION|Kind:|Language:)/i.test(l))
-    .map((l) => l.replace(/<[^>]*>/g, ''))
-    .map((l) => l.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&nbsp;/g, ' '))
-    .map((l) => l.replace(/\s+/g, ' ').trim())
-    .filter((l) => l !== '')
-    .join('\n')
+  if (lines.length === 0) {
+    lines = String(raw)
+      .replace(/\r/g, '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l !== '' && !/^\d{1,4}$/.test(l) && !/-->/.test(l) && !/^(WEBVTT|NOTE|STYLE|REGION|Kind:|Language:)/i.test(l))
+      .map((l) => l.replace(/<[^>]*>/g, ''))
+      .map((l) => l.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&nbsp;/g, ' '))
+      .map((l) => l.replace(/\s+/g, ' ').trim())
+      .filter((l) => l !== '')
+  }
+  // Collapse consecutive duplicate lines (some tracks triplicate every cue).
+  const deduped = []
+  for (const line of lines) {
+    if (deduped[deduped.length - 1] !== line) deduped.push(line)
+  }
+  return deduped.join('\n')
 }
 
 /** A group header is a short line ending in ':' (ASCII or full-width), with no colon inside the label. */
@@ -287,11 +294,11 @@ export function apply(ctx, rawConfig = {}) {
     return path.resolve(await sessionDir(exec), dir)
   }
 
-  const runChild = (cmd, args, { signal, timeoutMs = 180000, binary = false } = {}) =>
+  const runChild = (cmd, args, { signal, timeoutMs = 180000, binary = false, cwd } = {}) =>
     new Promise((resolve, reject) => {
       let child
       try {
-        child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+        child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd })
       } catch (error) {
         reject(error)
         return
@@ -478,6 +485,106 @@ export function apply(ctx, rawConfig = {}) {
     return { runId, datasetId, items: Array.isArray(items) ? items : [] }
   }
 
+  // ---- shared media helpers -----------------------------------------------
+
+  const runYtDlp = (args, exec, opts = {}) =>
+    runChild(cfg.ytDlpPath, args, { signal: exec.signal, timeoutMs: opts.timeoutMs ?? 180000, cwd: opts.cwd })
+
+  /** Pick the best downloadable stream: the original (direct) when present, else the highest-resolution dimensioned mp4. */
+  const pickBestVideoFormat = (formats) => {
+    const list = Array.isArray(formats) ? formats : []
+    const direct = list.find((f) => f && f.format_id === 'direct' && f.url)
+    if (direct) return direct
+    const dimensioned = list
+      .filter((f) => f && f.url && Number(f.width) > 0 && Number(f.height) > 0 && String(f.ext).toLowerCase() === 'mp4')
+      .sort((a, b) => (Number(b.height) || 0) - (Number(a.height) || 0))
+    return dimensioned[0] || null
+  }
+
+  /** First subtitle track whose key matches the priority list (e.g. ['source', 'zh-CN']). */
+  const pickSubtitleTrack = (tracks, priority) => {
+    for (const name of priority) {
+      const t = tracks && tracks[name]
+      if (Array.isArray(t) && t[0] && t[0].url) return { name, url: String(t[0].url) }
+    }
+    return null
+  }
+
+  // ---- Firefox-family User-Agent (Mozilla product-details, cached) --------------
+  // XHS risk-control exists on these hops; a realistic, current Firefox UA keeps the
+  // request ordinary-looking. The version comes from Mozilla's public product-details
+  // endpoint and is cached on disk for 7 days (Firefox ships ~monthly), so we query
+  // the endpoint only when the cache expires.
+  const FIREFOX_DETAILS_URL = 'https://product-details.mozilla.org/1.0/firefox_versions.json'
+  const UA_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+  const UA_VERSION_RE = /^\d+\.\d+(\.\d+)?$/
+  let uaMemo = null
+
+  const readUaCache = async (exec) => {
+    try {
+      const file = path.join(await resolveOut(exec, cfg.tempDir), '.meta', 'firefox-version.json')
+      const cached = JSON.parse(await fsp.readFile(file, 'utf8'))
+      if (cached && typeof cached.version === 'string' && UA_VERSION_RE.test(cached.version) && Number.isFinite(cached.fetchedAt)) {
+        return { version: cached.version, fetchedAt: Number(cached.fetchedAt) }
+      }
+    } catch { /* no or invalid cache */ }
+    return null
+  }
+
+  const writeUaCache = async (exec, version) => {
+    const dir = path.join(await resolveOut(exec, cfg.tempDir), '.meta')
+    await fsp.mkdir(dir, { recursive: true })
+    await fsp.writeFile(path.join(dir, 'firefox-version.json'), JSON.stringify({ version, fetchedAt: Date.now() }), 'utf8')
+  }
+
+  const fetchFirefoxVersion = async (exec) => {
+    const now = Date.now()
+    if (uaMemo && now - uaMemo.fetchedAt < UA_CACHE_TTL_MS) return uaMemo.version
+    const cached = await readUaCache(exec)
+    if (cached) {
+      uaMemo = cached
+      // Fresh cache wins; future-dated timestamps (clock skew) count as fresh too.
+      if (now - cached.fetchedAt < UA_CACHE_TTL_MS || cached.fetchedAt > now) return cached.version
+    }
+    let version = cached ? cached.version : '162.0'
+    try {
+      const res = await fetch(FIREFOX_DETAILS_URL, { signal: exec.signal })
+      if (res.ok) {
+        const j = await res.json()
+        const v = j && typeof j.LATEST_FIREFOX_VERSION === 'string' ? j.LATEST_FIREFOX_VERSION : ''
+        if (UA_VERSION_RE.test(v)) {
+          version = v
+          uaMemo = { version, fetchedAt: now }
+          await writeUaCache(exec, version).catch(() => {})
+        }
+      }
+    } catch (error) {
+      ctx.logger?.warn(`recipe-extractor: could not refresh the Firefox UA version: ${error.message}`)
+    }
+    return version
+  }
+
+  const firefoxUserAgent = async (exec) => {
+    const version = await fetchFirefoxVersion(exec)
+    const rv = version.split('.').slice(0, 2).join('.')
+    return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:${rv}) Gecko/20100101 Firefox/${version}`
+  }
+
+  /**
+   * Parse the note's embedded `window.__INITIAL_STATE__ = {...}` object by evaluating it
+   * with the JS engine itself (node:vm, sandboxed + timed out) — no hand-rolled JSON
+   * unescaping or brace matching. Returns the state object, or null.
+   */
+  const parseInitialState = (html) => {
+    const match = /window\.__INITIAL_STATE__\s*=\s*([\s\S]*?)(?:;?\s*)?<\/script>/.exec(html)
+    if (!match) return null
+    const expr = String(match[1]).trim().replace(/;+\s*$/, '')
+    if (!expr.startsWith('{')) return null
+    try {
+      return vm.runInNewContext(`(${expr})`, Object.create(null), { timeout: 5000 })
+    } catch { return null }
+  }
+
   // ---- tools --------------------------------------------------------------
 
   const tools = []
@@ -485,17 +592,10 @@ export function apply(ctx, rawConfig = {}) {
   tools.push({
     name: 'recipe_download_media',
     description:
-      'Download a media file (video, subtitle, audio) from a URL into the plugin temp folder. '
-      + 'For URLs on api.apify.com the Apify credential is attached automatically (auth: auto). '
-      + 'Returns the local path.',
+      'Download a media file (video, subtitle, audio) from a URL into the plugin temp folder. Returns the local path.',
     parameters: {
       url: { type: 'string', required: true, description: 'HTTP(S) URL to download.' },
       filename: { type: 'string', description: 'Optional output filename; defaults to the URL basename.' },
-      auth: {
-        type: 'string',
-        enum: ['auto', 'apify', 'none'],
-        description: 'auto attaches the Apify token for *.apify.com hosts; apify forces it; none sends no Authorization header.',
-      },
     },
     output: {
       schema: outputSchema({
@@ -517,16 +617,7 @@ export function apply(ctx, rawConfig = {}) {
       }
       filename = sanitizeFilename(filename || 'media.bin') || 'media.bin'
       const target = path.join(base, filename)
-      const headers = {}
-      const mode = args.auth ?? 'auto'
-      const host = new URL(url).hostname.toLowerCase()
-      const useApify = mode === 'apify' || (mode === 'auto' && (host === 'api.apify.com' || host.endsWith('.apify.com')))
-      if (useApify) {
-        const token = await credential('RECIPE_EXTRACTOR_APIFY_TOKEN')
-        if (!token) throw new Error('Apify token missing: add RECIPE_EXTRACTOR_APIFY_TOKEN under refs: in the DSH credential store (~/.dsh/.credentials.yaml)')
-        headers.Authorization = `Bearer ${token}`
-      }
-      const res = await fetch(url, { headers, signal: exec.signal, redirect: 'follow' })
+      const res = await fetch(url, { signal: exec.signal, redirect: 'follow' })
       if (!res.ok) throw new Error(`download failed: HTTP ${res.status} ${res.statusText}`)
       await pipeline(Readable.fromWeb(res.body), createWriteStream(target))
       const stat = await fsp.stat(target)
@@ -1744,13 +1835,11 @@ export function apply(ctx, rawConfig = {}) {
     name: 'recipe_subtitle_to_text',
     description:
       'Convert an SRT/VTT subtitle track to readable cue-line text (one line per cue; timestamps, cue numbers and headers '
-      + 'stripped). Takes a local file path or a URL — auth: none | apify | auto (auto attaches the Apify token for '
-      + '*.apify.com hosts, e.g. RedNote kvUrls). Saves the result to a .txt file and returns its path plus a preview; '
-      + 'read the file for the complete copy.',
+      + 'stripped; consecutive duplicate lines collapsed). Takes a local file path or a URL (e.g. a RedNote or YouTube track). '
+      + 'Saves the result to a .txt file and returns its path plus a preview; read the file for the complete copy.',
     parameters: {
-      url: { type: 'string', description: 'HTTP(S) URL of the subtitle file (e.g. a RedNote kvUrl or a YouTube track URL).' },
+      url: { type: 'string', description: 'HTTP(S) URL of the subtitle file (e.g. a RedNote or YouTube track URL).' },
       path: { type: 'string', description: 'Absolute path of a local SRT/VTT file.' },
-      auth: { type: 'string', description: 'none | apify | auto (default auto).' },
       filename: { type: 'string', description: 'Optional output filename; defaults to the source basename + .subtitles.txt.' },
     },
     output: {
@@ -1770,16 +1859,7 @@ export function apply(ctx, rawConfig = {}) {
         raw = await fsp.readFile(String(args.path), 'utf8')
         sourceName = path.basename(String(args.path)).replace(/\.[^.]+$/, '')
       } else if (args.url && /^https?:\/\//i.test(String(args.url))) {
-        const headers = {}
-        const mode = args.auth ?? 'auto'
-        const host = new URL(String(args.url)).hostname.toLowerCase()
-        const useApify = mode === 'apify' || (mode === 'auto' && (host === 'api.apify.com' || host.endsWith('.apify.com')))
-        if (useApify) {
-          const token = await credential('RECIPE_EXTRACTOR_APIFY_TOKEN')
-          if (!token) throw new Error('Apify token missing: add RECIPE_EXTRACTOR_APIFY_TOKEN under refs: in the DSH credential store (~/.dsh/.credentials.yaml)')
-          headers.Authorization = `Bearer ${token}`
-        }
-        const res = await fetch(String(args.url), { headers, signal: exec.signal, redirect: 'follow' })
+        const res = await fetch(String(args.url), { signal: exec.signal, redirect: 'follow' })
         if (!res.ok) throw new Error(`subtitle download failed: HTTP ${res.status} ${res.statusText}`)
         raw = await res.text()
         try { sourceName = path.basename(new URL(String(args.url)).pathname).replace(/\.[^.]+$/, '') } catch { /* keep default */ }
@@ -1794,6 +1874,134 @@ export function apply(ctx, rawConfig = {}) {
       const outPath = path.join(dir, outName)
       await fsp.writeFile(outPath, text + '\n', 'utf8')
       return { path: outPath, lines: text === '' ? 0 : text.split('\n').length, preview: text.slice(0, 600), text }
+    },
+  })
+
+  tools.push({
+    name: 'recipe_rednote_info',
+    description:
+      'Resolve a RedNote (Xiaohongshu) share link (xhslink.cn / xhslink.com) and return the note\'s recipe evidence using '
+      + 'local yt-dlp (free, no Apify, no cookies): title, description, the full-resolution cover URL, the original video '
+      + 'stream URL (the pre-transcode "direct" stream when available, otherwise the HD transcode), and the chosen subtitle '
+      + 'track — the note\'s own "source" track first, else the "zh-CN" track (no other track). The subtitle URL is direct; '
+      + 'convert it with recipe_subtitle_to_text.',
+    parameters: {
+      url: { type: 'string', required: true, description: 'RedNote share link (xhslink.cn/<code> or xhslink.com/<code>).' },
+    },
+    output: {
+      schema: outputSchema({
+        title: 'string',
+        description: 'string',
+        coverImageUrl: 'string',
+        videoUrl: 'string',
+        videoWidth: 'number',
+        videoHeight: 'number',
+        videoDurationSec: 'number',
+        subtitleTrack: 'string',
+        subtitleUrl: 'string',
+      }, ['title']),
+      render: (_args, value) => textBlock(
+        `${value.title}\ncover: ${value.coverImageUrl || '(none)'}\nvideo: ${value.videoUrl} (${value.videoWidth > 0 ? `${value.videoWidth}x${value.videoHeight}` : 'original'})\nsubtitle: ${value.subtitleTrack ? `${value.subtitleTrack} → ${value.subtitleUrl}` : 'none'}\n\n${value.description}`,
+      ),
+    },
+    timeoutMs: 420000,
+    async execute(args, exec) {
+      const url = String(args.url)
+      if (!/^https?:\/\//i.test(url)) throw new Error('url must start with http(s)://')
+      // 1. Resolve the share link: the Location header carries the item id + xsec_token.
+      //    (Node's fetch cannot connect to xhslink.cn — its edge blocks undici's TLS — so curl resolves it.)
+      //    This hop is a lightweight GET whose failures are transient (per-IP throttling
+      //    was observed once), so retry twice: 3 s then 30 s before giving up.
+      const RESOLVE_RETRY_DELAYS_MS = [3000, 30000]
+      let loc = ''
+      let lastError = null
+      for (let attempt = 0; attempt <= RESOLVE_RETRY_DELAYS_MS.length; attempt += 1) {
+        try {
+          const out = await runChild('curl', ['-s', '--max-redirs', '0', '-o', '/dev/null', '-w', '%{redirect_url}', '-A', await firefoxUserAgent(exec), url], { signal: exec.signal, timeoutMs: 30000 })
+          loc = String(out.stdout).trim()
+          if (loc) break
+        } catch (error) {
+          lastError = error
+          if (String(error.message).includes('ENOENT')) {
+            throw new Error('curl not found — it is required to resolve RedNote share links')
+          }
+        }
+        if (!loc && attempt < RESOLVE_RETRY_DELAYS_MS.length && !exec.signal?.aborted) {
+          await new Promise((resolve) => setTimeout(resolve, RESOLVE_RETRY_DELAYS_MS[attempt]))
+        }
+      }
+      if (!loc) {
+        throw new Error(`share link could not be resolved: ${String(lastError?.message ?? 'no redirect URL').slice(-300)}`)
+      }
+      const idMatch = /\/discovery\/item\/([0-9a-f]{24})/i.exec(loc)
+      if (!idMatch) throw new Error('share link could not be resolved to a RedNote note (it may be expired or private)')
+      const itemId = idMatch[1]
+      const tokMatch = /[?&]xsec_token=([^&]+)/.exec(loc)
+      const token = tokMatch ? decodeURIComponent(tokMatch[1]) : ''
+      const canonical = `https://www.xiaohongshu.com/discovery/item/${itemId}?xsec_token=${encodeURIComponent(token)}&xsec_source=app_share`
+      // 2. Metadata, cover and video streams via --dump-single-json.
+      let meta
+      try {
+        const out = await runYtDlp(['--no-playlist', '--skip-download', '--dump-single-json', canonical], exec, { timeoutMs: 180000 })
+        meta = JSON.parse(String(out.stdout).trim())
+      } catch (error) {
+        if (String(error.message).includes('ENOENT')) {
+          throw new Error('yt-dlp not found: install it with `brew install yt-dlp` (or set ytDlpPath in the plugin config)')
+        }
+        throw new Error(`RedNote metadata failed: ${String(error.message).slice(-600)}`)
+      }
+      const chosen = pickBestVideoFormat(meta && meta.formats)
+      if (!chosen || !chosen.url) throw new Error('no downloadable video stream found on the note')
+      const thumbnails = Array.isArray(meta.thumbnails) ? meta.thumbnails : []
+      const fullResThumb = thumbnails.find((t) => t && typeof t.url === 'string' && t.url.includes('!nd_dft')) || thumbnails[0]
+      const coverImageUrl = String((fullResThumb && fullResThumb.url) || meta.thumbnail || '')
+      // 3. Subtitle tracks live in the page's __INITIAL_STATE__: dump the page via
+      //    yt-dlp (our only client that passes RedNote's TLS gate) and parse them.
+      let subtitleTrack = ''
+      let subtitleUrl = ''
+      const base = await resolveOut(exec, cfg.tempDir)
+      const pageDir = path.join(base, 'rednote')
+      await fsp.mkdir(pageDir, { recursive: true })
+      // Stale dumps from earlier notes would be picked up alphabetically — clear them.
+      for (const stale of (await fsp.readdir(pageDir)).filter((n) => n.endsWith('.dump'))) {
+        await fsp.unlink(path.join(pageDir, stale)).catch(() => {})
+      }
+      try {
+        await runYtDlp(['--no-playlist', '--skip-download', '--write-pages', '--no-warnings', canonical], exec, { timeoutMs: 180000, cwd: pageDir })
+        const dumps = (await fsp.readdir(pageDir)).filter((n) => n.endsWith('.dump'))
+        if (dumps[0]) {
+          const page = await fsp.readFile(path.join(pageDir, dumps[0]), 'utf8')
+          const state = parseInitialState(page)
+          let tracks = null
+          const entry = state && state.note && state.note.noteDetailMap ? state.note.noteDetailMap[itemId] : null
+          const video = entry && entry.note ? entry.note.video : null
+          if (video && typeof video.mediaV2 === 'string') {
+            // mediaV2 is a stringified JSON blob holding the subtitle tracks;
+            // the vm evaluation has already decoded all page escaping, so a plain
+            // JSON.parse works here.
+            try {
+              const v2 = JSON.parse(video.mediaV2)
+              tracks = v2 && v2.video ? v2.video.subtitles : null
+            } catch { /* mediaV2 is not JSON */ }
+          }
+          const pick = tracks ? pickSubtitleTrack(tracks, ['source', 'zh-CN']) : null
+          if (pick) {
+            subtitleTrack = pick.name
+            subtitleUrl = pick.url
+          }
+        }
+      } catch { /* subtitles degrade to empty */ }
+      return {
+        title: typeof meta.title === 'string' ? meta.title : '',
+        description: typeof meta.description === 'string' ? meta.description : '',
+        coverImageUrl,
+        videoUrl: String(chosen.url),
+        videoWidth: Number(chosen.width) || 0,
+        videoHeight: Number(chosen.height) || 0,
+        videoDurationSec: Number(chosen.duration || (meta && meta.duration)) || 0,
+        subtitleTrack,
+        subtitleUrl,
+      }
     },
   })
 
