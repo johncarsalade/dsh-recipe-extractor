@@ -33,7 +33,9 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   (blank line before every header except the first line of the directions); ingredient
   group headers end with `:` with a blank line before each section; notes numbered when
   multiple, plain when single; difficulty/rating/nutritional_info/categories accepted
-  but **never written**; collision → `-2`, `-3` suffixes; optional `photo:` via
+  but **never written**; an existing filename asks the user (via the approval
+  service) for permission to replace — denied/unavailable means the tool fails
+  without writing, and `-2`/`-3` suffixes no longer exist; optional `photo:` via
   `photoPath` (base64, ≤2.5 MB).
 - **Secrets live in the DSH credential store** (`~/.dsh/.credentials.yaml`), never in
   config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN` (the web flow's `recipe_fetch_web_text` only),
@@ -69,30 +71,33 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 - `recipe_rednote_info` — the local RedNote scraper: resolves the share link → canonical
   xiaohongshu.com URL with `xsec_token` → `--dump-single-json` (title/desc/full-res cover
   from `thumbnails[0]`/video formats, direct stream preferred) → `--write-pages` for the
-  subtitle tracks (`source` → `zh-CN`); returns `{title, description, coverImageUrl,
-  videoUrl, videoWidth/Height/DurationSec, subtitleTrack, subtitleUrl}`.
+  subtitle tracks (`source` → `zh-CN`); the page is saved as `page.dump` in a fresh run
+  directory; returns `{title, description, coverImageUrl, videoUrl, videoWidth/Height/
+  DurationSec, subtitleTrack, subtitleUrl, runDir}`.
 - `recipe_youtube_info` — yt-dlp `--dump-single-json`: title, full description (inline,
   uncapped), thumbnail, videoId, duration, `language`; subtitle selection inside the tool
   (manual tracks first, then auto tracks matching the `language` field), returned as
   `subtitleTrack` (label) + `subtitleTrackUrl`.
 - `recipe_subtitle_to_text` — the shared subtitle converter for BOTH video sources:
   url/path → cue-line text (one line per cue, timings stripped, consecutive duplicates
-  collapsed), saved to `<tempDir>/subtitles/<name>.subtitles.txt`; the agent reads the file.
+  collapsed), saved as `<workDir or fresh runDir>/<name>.subtitles.txt`; the agent reads the file.
 - `recipe_youtube_download` — yt-dlp download, best ≤1080p short-side + audio merged to
-  mp4; `videoId` (from `recipe_youtube_info`) names the output; fail-fast on missing
-  binary or YouTube bot checks.
+  mp4, saved into `<workDir or fresh runDir>/media`; `videoId` (from `recipe_youtube_info`)
+  names the output; fail-fast on missing binary or YouTube bot checks.
 - `recipe_download_media` (plain fetch, no auth), `recipe_probe_media`, `recipe_extract_audio`,
   `recipe_extract_frames` — media pipeline (ffmpeg, 16 kHz mono WAV; frames with
   even-spread sampling: effective interval = max(`minIntervalSec`, span/`maxFrames`),
-  optional `headSec`/`tailSec` windows merged on overlap; 4×4 contact sheets).
+  optional `headSec`/`tailSec` windows merged on overlap). Downloads land in
+  `<runDir>/media`; frames/sheets go to `<runDir>/video-frames` + `<runDir>/ocr-sheets`
+  (both accept `workDir`, default a fresh run directory).
 - `recipe_asr_transcribe` — OpenRouter `qwen/qwen3-asr-1.7b` via `/audio/transcriptions`
   (base64 `input_audio`, format `wav`). WAVs over ~24 MB are ffmpeg-split into ~9-minute
   segments, transcribed sequentially, and concatenated (no duration cap).
 - `recipe_ocr_frames` — OpenRouter `perceptron/perceptron-mk1`: judge ALL contact sheets,
   then transcribe every selected frame (no caps); duplicate transcriptions are dropped by
-  normalized text.
-- `recipe_fetch_web_text` — Apify `web-fetch` via Apify REST; saves markdown to
-  `.recipe-extractor/web/<host-slug>.md` and returns path + preview. Fail-fast.
+  normalized text. Takes the `framesDir` (run dir) containing `video-frames/` + `ocr-sheets/`.
+- `recipe_fetch_web_text` — Apify `web-fetch` via Apify REST; saves markdown as
+  `<workDir or fresh runDir>/<host-slug>.md` and returns path + preview + `runDir`. Fail-fast.
 - `recipe_browser_dual_units` — Browser Use Cloud API v4: the agent finds the unit toggle,
   returns ingredient ROWS (`{name, qtyDefault, qtyToggled}`, section headers skipped)
   under a strict copyist prompt (no conversion, no invention, identical values copied
@@ -119,7 +124,8 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   **Parked (user may revisit)**: `about 1 cup…` and can/jar counts are left as written
   for now — no parsing of qualifiers or packaged amounts.
 - `recipe_collect_web_photos` — raw-HTML harvest (og:image, schema.org, `<img>`) with
-  structural digests per candidate; URL canonicalization + dHash dedup.
+  structural digests per candidate; URL canonicalization + dHash dedup; images land in
+  `<workDir or fresh runDir>/photos/collected` and the digests are persisted as `digests.json`.
 - `recipe_prepare_photo_candidates` — the simplified photo pipeline: dHash dedup
   (DUP_DISTANCE 10, parallel waves) → previews → champions ranking (chunks of 8,
   parallel waves of `photoParallel`, qwen/qwen4-35b-a3b latency-routed; reject/blurry/
@@ -132,8 +138,13 @@ Keep this file updated whenever a rule, tool, or decision below changes.
   shot, advanced through the rounds) and one must be on the card, enforced by inserting
   the best-ranked discovered serving shot right after the thumbnail; no forced
   backfill) → crop loop
-  (largest square × zoom clamped 0.85–1, x/y or anchor/bias, ≤1600 px); returns
+  (largest square × zoom clamped 0.85–1, x/y or anchor/bias, ≤1600 px); outputs
+  `<runDir>/photos/candidates/candidate-N.jpg` (previews in `photos/previews/`); the
+  run comes from `workDir` or is derived from the first image path; returns
   `candidate-N <- input image M`.
+- `recipe_cleanup_runs` — prunes old runs under `<tempDir>/runs/`, keeping the newest
+  `keep` (default `cleanupKeep`); never touches `recipes/` or `.meta/`; returns deleted
+  paths + freed bytes.
 - `recipe_write_paprika_yaml` — canonical YAML writer (rules above).
 
 ## Relations to other plugins
@@ -175,13 +186,36 @@ Keep this file updated whenever a rule, tool, or decision below changes.
    (photos retained) and joshuaweissman tonkatsu (related-recipe column rejected).
 5. Update `README.md` (and this file) in the same change.
 
+## Work files layout (run-scoped staging)
+
+Every extraction writes into its own run under `<tempDir>/runs/` (`<slug>-<YYYYMMDD-HHMMSS>`,
+created without `recursive` so a same-second collision fails loudly instead of mixing files):
+
+```
+runs/<slug>-<ts>/
+├── page.dump                  # RedNote page
+├── <host-slug>.md             # web text
+├── <track>.subtitles.txt      # video flows
+├── media/                     # the source's own files: video.mp4, cover.jpg, audio.wav
+├── video-frames/              # frames sampled from the video (photo + OCR inputs)
+├── ocr-sheets/                # 4×4 contact sheets for OCR judging (disposable)
+└── photos/
+    ├── collected/             # web harvest + digests.json (re-run prepare from disk)
+    ├── candidates/            # the final card: candidate-1..5.jpg
+    └── previews/              # ranking downscales (disposable)
+```
+
+`runDir` is returned by the first tool in each flow and threaded as `workDir` into the
+later tools. `.meta/` (plugin state) and `recipes/` (deliverables) live outside `runs/`
+and are never pruned. Old flat files from before this layout stay untouched.
+
 ## Config defaults (plugin row config)
 
 `asrModel` qwen/qwen3-asr-1.7b · `ocrModel` perceptron/perceptron-mk1 ·
 `photoModel` qwen/qwen4-35b-a3b (photo ranking) ·
 `photoParallel` 8 (first-round ranking chunks in parallel waves; latency-routed via `provider.sort: latency`) ·
 `ytDlpPath` yt-dlp ·
-`tempDir` .recipe-extractor · `outputDir` recipes · `photoMaxSize` 1600 ·
+`tempDir` .recipe-extractor · `outputDir` recipes · `cleanupKeep` 3 (runs kept by `recipe_cleanup_runs`) · `photoMaxSize` 1600 ·
 `photoMaxCount` 5 (thumbnail + up to 4 more) · `photoQuality` 3 · `ffmpegPath` ffmpeg · `ffprobePath` ffprobe ·
 `frameScale` 1280 · `sheetScale` 480 · `browserUseBaseUrl` https://api.browser-use.com ·
 `browserUseModel` bu-4.0-mini · `browserUseReasoning` low · `browserUseMaxWaitSec` 240 ·
@@ -189,12 +223,6 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 
 ## Backlog (user may revisit)
 
-- **Filesystem organization for the plugin's work files (important — user wants to design this properly).**
-  Current state: downloads, frames, page dumps and photo outputs all land under `.recipe-extractor/`
-  with flat per-note naming (e.g. `<tempDir>/rednote/*.dump`, `<tempDir>/<name>.mp4`), which already
-  caused one bug (stale page dumps picked up for the wrong note). Goal: a structured per-run staging
-  system (run-id scoped dirs, lifecycle/cleanup rules, collision-free naming) applied to
-  `recipe_download_media`, the RedNote page dumps, frames, subtitles and photo candidates.
 - Invariant test script for the photo pipeline (pure-logic unit tests + a fixture smoke check).
 - Re-run the web photo regression pages (recipetineats antipasto-chickpea-salad, joshuaweissman tonkatsu) after the pipeline refactor.
 - DUP_DISTANCE as a config knob: declined by the user — keep as a constant.

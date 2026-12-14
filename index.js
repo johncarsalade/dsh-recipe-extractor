@@ -24,7 +24,7 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 export const name = 'recipe-extractor'
-export const inject = ['tools', 'skills', 'workingDirectory']
+export const inject = ['tools', 'skills', 'workingDirectory', 'approval', 'agents']
 
 const DEFAULTS = {
   asrModel: 'qwen/qwen3-asr-1.7b',
@@ -35,6 +35,7 @@ const DEFAULTS = {
   ytDlpPath: 'yt-dlp',
   tempDir: '.recipe-extractor',
   outputDir: 'recipes',
+  cleanupKeep: 3,
   ffmpegPath: 'ffmpeg',
   ffprobePath: 'ffprobe',
   frameScale: 1280,
@@ -292,6 +293,32 @@ export function apply(ctx, rawConfig = {}) {
   const resolveOut = async (exec, dir) => {
     if (path.isAbsolute(dir)) return dir
     return path.resolve(await sessionDir(exec), dir)
+  }
+
+  // ---- run-scoped staging --------------------------------------------------
+  // One recipe extraction = one directory under <tempDir>/runs/:
+  //   runs/<slug>-<YYYYMMDD-HHMMSS>/
+  //     page.dump | <host>.md | <track>.subtitles.txt | media/ | video-frames/ |
+  //     ocr-sheets/ | photos/{collected,candidates,previews}/
+  // The run dir is created with a plain mkdir (no recursive) so a same-second
+  // collision fails loudly instead of silently mixing two runs' files.
+  const timestampTag = (d = new Date()) => {
+    const pad = (n) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+  }
+
+  const createRunDir = async (exec, slug) => {
+    const runsDir = path.join(await resolveOut(exec, cfg.tempDir), 'runs')
+    await fsp.mkdir(runsDir, { recursive: true })
+    const dir = path.join(runsDir, `${slug}-${timestampTag()}`)
+    await fsp.mkdir(dir) // no recursive: a same-second collision surfaces as EEXIST
+    return dir
+  }
+
+  // A path already inside a run dir names that run.
+  const runDirFromPath = (p) => {
+    const m = /^(.*\/runs\/[^/]+)\//.exec(String(p))
+    return m ? m[1] : ''
   }
 
   const runChild = (cmd, args, { signal, timeoutMs = 180000, binary = false, cwd } = {}) =>
@@ -592,16 +619,18 @@ export function apply(ctx, rawConfig = {}) {
   tools.push({
     name: 'recipe_download_media',
     description:
-      'Download a media file (video, subtitle, audio) from a URL into the plugin temp folder. Returns the local path.',
+      'Download a media file (video, subtitle, audio) from a URL into a run\'s media folder (runs/<slug>-<ts>/media). Returns the local path.',
     parameters: {
       url: { type: 'string', required: true, description: 'HTTP(S) URL to download.' },
       filename: { type: 'string', description: 'Optional output filename; defaults to the URL basename.' },
+      workDir: { type: 'string', description: 'Optional run directory (e.g. the runDir returned by another tool); the file is saved into <workDir>/media.' },
     },
     output: {
       schema: outputSchema({
         path: 'string',
         bytes: 'number',
         contentType: 'string',
+        runDir: 'string',
       }, ['path', 'bytes', 'contentType']),
       render: (_args, value) => textBlock(`downloaded ${value.path} (${value.bytes} bytes, ${value.contentType})`),
     },
@@ -609,14 +638,16 @@ export function apply(ctx, rawConfig = {}) {
     async execute(args, exec) {
       const url = String(args.url)
       if (!/^https?:\/\//i.test(url)) throw new Error('url must start with http(s)://')
-      const base = await resolveOut(exec, cfg.tempDir)
-      await fsp.mkdir(base, { recursive: true })
       let filename = args.filename ? path.basename(String(args.filename)) : ''
       if (!filename) {
         try { filename = path.basename(new URL(url).pathname) } catch { filename = '' }
       }
       filename = sanitizeFilename(filename || 'media.bin') || 'media.bin'
-      const target = path.join(base, filename)
+      const stem = sanitizeFilename(filename.replace(/\.[^.]+$/, '')) || 'media'
+      const runDir = args.workDir ? path.resolve(String(args.workDir)) : await createRunDir(exec, `media-${stem}`)
+      const mediaDir = path.join(runDir, 'media')
+      await fsp.mkdir(mediaDir, { recursive: true })
+      const target = path.join(mediaDir, filename)
       const res = await fetch(url, { signal: exec.signal, redirect: 'follow' })
       if (!res.ok) throw new Error(`download failed: HTTP ${res.status} ${res.statusText}`)
       await pipeline(Readable.fromWeb(res.body), createWriteStream(target))
@@ -625,6 +656,7 @@ export function apply(ctx, rawConfig = {}) {
         path: target,
         bytes: stat.size,
         contentType: res.headers.get('content-type') || '',
+        runDir,
       }
     },
   })
@@ -697,7 +729,7 @@ export function apply(ctx, rawConfig = {}) {
       maxFrames: { type: 'number', required: true, description: 'Frame budget, spread evenly across the sampled span.' },
       headSec: { type: 'number', description: 'Optional: also sample the first N seconds (photo windows).' },
       tailSec: { type: 'number', description: 'Optional: also sample the last N seconds (photo windows).' },
-      workDir: { type: 'string', description: 'Optional working directory; defaults to the plugin temp folder.' },
+      workDir: { type: 'string', description: 'Optional run directory (e.g. the runDir returned by another tool); frames go to <workDir>/video-frames and sheets to <workDir>/ocr-sheets. Defaults to a fresh run directory.' },
     },
     output: {
       schema: outputSchema({
@@ -707,6 +739,7 @@ export function apply(ctx, rawConfig = {}) {
         sheets: { type: 'array', items: { type: 'string' } },
         durationSec: 'number',
         intervalSec: 'number',
+        runDir: 'string',
       }, ['framesDir', 'sheetsDir', 'frames', 'sheets', 'durationSec', 'intervalSec']),
       render: (_args, value) => textBlock(`extracted ${value.frames.length} frames to ${value.framesDir}; ${value.sheets.length} contact sheet(s) in ${value.sheetsDir}`),
     },
@@ -725,11 +758,10 @@ export function apply(ctx, rawConfig = {}) {
       const hasWindows = !windowsOverlap && (head != null || tailSec != null)
       const span = hasWindows ? (head ?? 0) + (tailSec ?? 0) : duration
       const interval = Math.max(minInterval, span / maxFrames)
-      const base = await resolveOut(exec, args.workDir ?? cfg.tempDir)
-      const name = sanitizeFilename(path.basename(videoPath).replace(/\.[^.]+$/, ''))
-      const workDir = path.join(base, name)
-      const framesDir = path.join(workDir, 'frames')
-      const sheetsDir = path.join(workDir, 'sheets')
+      const stem = sanitizeFilename(path.basename(videoPath).replace(/\.[^.]+$/, '')) || 'video'
+      const runDir = args.workDir ? path.resolve(String(args.workDir)) : await createRunDir(exec, stem)
+      const framesDir = path.join(runDir, 'video-frames')
+      const sheetsDir = path.join(runDir, 'ocr-sheets')
       await fsp.mkdir(framesDir, { recursive: true })
       await fsp.mkdir(sheetsDir, { recursive: true })
       const scale = Number(cfg.frameScale) || 1280
@@ -774,7 +806,7 @@ export function apply(ctx, rawConfig = {}) {
         path.join(sheetsDir, 'sheet_%02d.jpg'),
       ], { signal: exec.signal, timeoutMs: 600000 })
       const sheets = (await fsp.readdir(sheetsDir)).filter((f) => f.endsWith('.jpg')).sort().map((f) => path.join(sheetsDir, f))
-      return { framesDir, sheetsDir, frames, sheets, durationSec: info.durationSec, intervalSec: interval }
+      return { framesDir, sheetsDir, frames, sheets, durationSec: info.durationSec, intervalSec: interval, runDir }
     },
   })
 
@@ -869,7 +901,7 @@ export function apply(ctx, rawConfig = {}) {
       + '(ingredients, steps, quantities, tips, burned-in subtitles). Stage 2 transcribes the '
       + 'text in the selected frames, dropping duplicate transcriptions. Returns the combined extracted text.',
     parameters: {
-      framesDir: { type: 'string', required: true, description: 'Directory containing frames/ and sheets/ subdirectories produced by recipe_extract_frames.' },
+      framesDir: { type: 'string', required: true, description: 'Run directory containing video-frames/ and ocr-sheets/ subdirectories produced by recipe_extract_frames.' },
       hint: { type: 'string', description: 'Optional hint about the recipe language or topic.' },
     },
     output: {
@@ -891,8 +923,8 @@ export function apply(ctx, rawConfig = {}) {
     timeoutMs: 900000,
     async execute(args, exec) {
       const framesDir = String(args.framesDir)
-      const framesPath = path.join(framesDir, 'frames')
-      const sheetsPath = path.join(framesDir, 'sheets')
+      const framesPath = path.join(framesDir, 'video-frames')
+      const sheetsPath = path.join(framesDir, 'ocr-sheets')
       const frames = (await fsp.readdir(framesPath)).filter((f) => f.endsWith('.jpg')).sort()
       const sheets = (await fsp.readdir(sheetsPath)).filter((f) => f.endsWith('.jpg')).sort()
       if (frames.length === 0) throw new Error('no frames found under ' + framesPath)
@@ -1002,6 +1034,7 @@ export function apply(ctx, rawConfig = {}) {
       + 'Fails fast: on any Apify error this tool throws with the run details; report the error to the user, do not improvise alternative fetch methods.',
     parameters: {
       url: { type: 'string', required: true, description: 'HTTP(S) URL of the recipe page to fetch.' },
+      workDir: { type: 'string', description: 'Optional run directory; the markdown is saved as <workDir>/<host-slug>.md. Defaults to a fresh run directory.' },
     },
     output: {
       schema: outputSchema({
@@ -1011,6 +1044,7 @@ export function apply(ctx, rawConfig = {}) {
         runId: 'string',
         chars: 'number',
         preview: 'string',
+        runDir: 'string',
       }, ['path', 'sourceUrl']),
       render: (_args, value) => textBlock(
         `saved ${value.path} (${value.chars} chars) via Apify run ${value.runId}\n\n`
@@ -1029,9 +1063,8 @@ export function apply(ctx, rawConfig = {}) {
       const markdown = typeof item.markdown === 'string' ? item.markdown : ''
       if (!markdown) throw new Error(`Apify web-fetch run ${runId} returned no markdown for ${url}`)
       const slug = sanitizeFilename(`${parsed.hostname}-${path.basename(parsed.pathname).replace(/\.[^.]+$/, '') || 'page'}`) || 'page'
-      const dir = path.join(await resolveOut(exec, cfg.tempDir), 'web')
-      await fsp.mkdir(dir, { recursive: true })
-      const file = path.join(dir, `${slug}.md`)
+      const runDir = args.workDir ? path.resolve(String(args.workDir)) : await createRunDir(exec, slug)
+      const file = path.join(runDir, `${slug}.md`)
       await fsp.writeFile(file, markdown, 'utf8')
       const preview = markdown.length > 1500 ? `${markdown.slice(0, 1500)}…` : markdown
       return {
@@ -1043,6 +1076,7 @@ export function apply(ctx, rawConfig = {}) {
         runId,
         chars: markdown.length,
         preview,
+        runDir,
       }
     },
   })
@@ -1841,6 +1875,7 @@ export function apply(ctx, rawConfig = {}) {
       url: { type: 'string', description: 'HTTP(S) URL of the subtitle file (e.g. a RedNote or YouTube track URL).' },
       path: { type: 'string', description: 'Absolute path of a local SRT/VTT file.' },
       filename: { type: 'string', description: 'Optional output filename; defaults to the source basename + .subtitles.txt.' },
+      workDir: { type: 'string', description: 'Optional run directory (e.g. the runDir returned by recipe_rednote_info); the .txt is saved into it.' },
     },
     output: {
       schema: outputSchema({
@@ -1848,6 +1883,7 @@ export function apply(ctx, rawConfig = {}) {
         lines: 'number',
         preview: 'string',
         text: 'string',
+        runDir: 'string',
       }, ['path', 'lines', 'text']),
       render: (_args, value) => textBlock(`subtitle text: ${value.path} (${value.lines} lines)\n\n${value.preview}`),
     },
@@ -1867,13 +1903,12 @@ export function apply(ctx, rawConfig = {}) {
         throw new Error('provide either url or path')
       }
       const text = normalizeSubtitle(raw)
-      const base = await resolveOut(exec, cfg.tempDir)
-      const dir = path.join(base, 'subtitles')
-      await fsp.mkdir(dir, { recursive: true })
       const outName = args.filename ? sanitizeFilename(String(args.filename)) : `${sanitizeFilename(sourceName) || 'subtitle'}.subtitles.txt`
-      const outPath = path.join(dir, outName)
+      const slug = sanitizeFilename((args.filename ? String(args.filename) : sourceName).replace(/\.subtitles\.txt$/, '').replace(/\.txt$/, '')) || 'subtitle'
+      const runDir = args.workDir ? path.resolve(String(args.workDir)) : await createRunDir(exec, slug)
+      const outPath = path.join(runDir, outName)
       await fsp.writeFile(outPath, text + '\n', 'utf8')
-      return { path: outPath, lines: text === '' ? 0 : text.split('\n').length, preview: text.slice(0, 600), text }
+      return { path: outPath, lines: text === '' ? 0 : text.split('\n').length, preview: text.slice(0, 600), text, runDir }
     },
   })
 
@@ -1899,9 +1934,10 @@ export function apply(ctx, rawConfig = {}) {
         videoDurationSec: 'number',
         subtitleTrack: 'string',
         subtitleUrl: 'string',
+        runDir: 'string',
       }, ['title']),
       render: (_args, value) => textBlock(
-        `${value.title}\ncover: ${value.coverImageUrl || '(none)'}\nvideo: ${value.videoUrl} (${value.videoWidth > 0 ? `${value.videoWidth}x${value.videoHeight}` : 'original'})\nsubtitle: ${value.subtitleTrack ? `${value.subtitleTrack} → ${value.subtitleUrl}` : 'none'}\n\n${value.description}`,
+        `${value.title}\nrun: ${value.runDir}\ncover: ${value.coverImageUrl || '(none)'}\nvideo: ${value.videoUrl} (${value.videoWidth > 0 ? `${value.videoWidth}x${value.videoHeight}` : 'original'})\nsubtitle: ${value.subtitleTrack ? `${value.subtitleTrack} → ${value.subtitleUrl}` : 'none'}\n\n${value.description}`,
       ),
     },
     timeoutMs: 420000,
@@ -1936,6 +1972,7 @@ export function apply(ctx, rawConfig = {}) {
       const idMatch = /\/discovery\/item\/([0-9a-f]{24})/i.exec(loc)
       if (!idMatch) throw new Error('share link could not be resolved to a RedNote note (it may be expired or private)')
       const itemId = idMatch[1]
+      const runDir = await createRunDir(exec, itemId)
       const tokMatch = /[?&]xsec_token=([^&]+)/.exec(loc)
       const token = tokMatch ? decodeURIComponent(tokMatch[1]) : ''
       const canonical = `https://www.xiaohongshu.com/discovery/item/${itemId}?xsec_token=${encodeURIComponent(token)}&xsec_source=app_share`
@@ -1959,18 +1996,14 @@ export function apply(ctx, rawConfig = {}) {
       //    yt-dlp (our only client that passes RedNote's TLS gate) and parse them.
       let subtitleTrack = ''
       let subtitleUrl = ''
-      const base = await resolveOut(exec, cfg.tempDir)
-      const pageDir = path.join(base, 'rednote')
-      await fsp.mkdir(pageDir, { recursive: true })
-      // Stale dumps from earlier notes would be picked up alphabetically — clear them.
-      for (const stale of (await fsp.readdir(pageDir)).filter((n) => n.endsWith('.dump'))) {
-        await fsp.unlink(path.join(pageDir, stale)).catch(() => {})
-      }
+      const pageDir = runDir
       try {
         await runYtDlp(['--no-playlist', '--skip-download', '--write-pages', '--no-warnings', canonical], exec, { timeoutMs: 180000, cwd: pageDir })
         const dumps = (await fsp.readdir(pageDir)).filter((n) => n.endsWith('.dump'))
         if (dumps[0]) {
-          const page = await fsp.readFile(path.join(pageDir, dumps[0]), 'utf8')
+          const dumpPath = path.join(pageDir, dumps[0])
+          const page = await fsp.readFile(dumpPath, 'utf8')
+          await fsp.rename(dumpPath, path.join(pageDir, 'page.dump')).catch(() => {})
           const state = parseInitialState(page)
           let tracks = null
           const entry = state && state.note && state.note.noteDetailMap ? state.note.noteDetailMap[itemId] : null
@@ -2001,6 +2034,7 @@ export function apply(ctx, rawConfig = {}) {
         videoDurationSec: Number(chosen.duration || (meta && meta.duration)) || 0,
         subtitleTrack,
         subtitleUrl,
+        runDir,
       }
     },
   })
@@ -2014,12 +2048,14 @@ export function apply(ctx, rawConfig = {}) {
     parameters: {
       url: { type: 'string', required: true, description: 'YouTube video or Short URL (youtube.com/watch, youtu.be, youtube.com/shorts).' },
       videoId: { type: 'string', description: 'Optional YouTube video id (from recipe_youtube_info) used as the output filename.' },
+      workDir: { type: 'string', description: 'Optional run directory; the video is saved into <workDir>/media. Defaults to a fresh run directory.' },
     },
     output: {
       schema: outputSchema({
         path: 'string',
         videoId: 'string',
         filename: 'string',
+        runDir: 'string',
       }, ['path']),
       render: (_args, value) => textBlock(`downloaded: ${value.path}`),
     },
@@ -2027,8 +2063,10 @@ export function apply(ctx, rawConfig = {}) {
     async execute(args, exec) {
       const url = String(args.url)
       if (!/^https?:\/\//i.test(url)) throw new Error('url must start with http(s)://')
-      const base = await resolveOut(exec, cfg.tempDir)
-      const dir = path.join(base, 'youtube')
+      const urlIdMatch = /(?:v=|shorts\/|youtu\.be\/)([A-Za-z0-9_-]{11})/.exec(url)
+      const slug = args.videoId ? sanitizeFilename(String(args.videoId)) : (urlIdMatch ? urlIdMatch[1] : 'youtube')
+      const runDir = args.workDir ? path.resolve(String(args.workDir)) : await createRunDir(exec, slug)
+      const dir = path.join(runDir, 'media')
       await fsp.mkdir(dir, { recursive: true })
       const name = args.videoId ? sanitizeFilename(String(args.videoId)) : '%(id)s'
       let out
@@ -2054,7 +2092,7 @@ export function apply(ctx, rawConfig = {}) {
       const target = lines[lines.length - 1] || ''
       if (!target) throw new Error('yt-dlp completed but no output path was reported')
       const resolvedId = args.videoId ? String(args.videoId) : (path.basename(target).split('.')[0] || '')
-      return { path: target, videoId: resolvedId, filename: path.basename(target) }
+      return { path: target, videoId: resolvedId, filename: path.basename(target), runDir }
     },
   })
 
@@ -2062,16 +2100,18 @@ export function apply(ctx, rawConfig = {}) {
     name: 'recipe_collect_web_photos',
     description:
       'Fetch a recipe web page, harvest candidate dish-photo image URLs (og:image, schema.org recipe images, and <img> tags), '
-      + 'download them into the plugin temp folder, and return their local paths. Does not rank or crop — '
-      + 'feed the result to recipe_prepare_photo_candidates.',
+      + 'download them into <workDir>/photos/collected and write digests.json alongside them (workDir defaults to a fresh run '
+      + 'directory). Does not rank or crop — feed the result to recipe_prepare_photo_candidates.',
     parameters: {
       url: { type: 'string', required: true, description: 'HTTP(S) URL of the recipe page.' },
       maxCandidates: { type: 'number', description: 'Cap on downloaded candidates (default 10, max 20).' },
-      workDir: { type: 'string', description: 'Optional output directory; defaults to a subfolder of the plugin temp dir.' },
+      workDir: { type: 'string', description: 'Optional run directory (e.g. the runDir returned by recipe_fetch_web_text); images go to <workDir>/photos/collected. Defaults to a fresh run directory.' },
     },
     output: {
       schema: outputSchema({
+        runDir: 'string',
         workDir: 'string',
+        digestsPath: 'string',
         candidates: {
           type: 'array',
           items: {
@@ -2099,10 +2139,10 @@ export function apply(ctx, rawConfig = {}) {
       const url = String(args.url)
       if (!/^https?:\/\//i.test(url)) throw new Error('url must start with http(s)://')
       const cap = Math.min(Math.max(args.maxCandidates ?? 10, 1), 20)
-      const base = await resolveOut(exec, args.workDir ?? cfg.tempDir)
       const parsed = new URL(url)
       const slug = sanitizeFilename(`${parsed.hostname}-${path.basename(parsed.pathname).replace(/\.[^.]+$/, '') || 'page'}`) || 'page'
-      const workDir = path.join(base, 'photos', slug)
+      const runDir = args.workDir ? path.resolve(String(args.workDir)) : await createRunDir(exec, slug)
+      const workDir = path.join(runDir, 'photos', 'collected')
       await fsp.mkdir(workDir, { recursive: true })
       const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
       const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: exec.signal, redirect: 'follow' })
@@ -2224,7 +2264,14 @@ export function apply(ctx, rawConfig = {}) {
       // Content dedup: drop near-identical photos (different resolutions/zooms of the same image).
       const candidates = (await dedupByContent(rawCandidates, exec)).slice(0, cap)
       if (candidates.length === 0) throw new Error('no usable image candidates found on the page')
-      return { workDir, candidates, total: candidates.length, downloaded: rawCandidates.length }
+      // Persist the digests next to the images so the photo stage can be re-run
+      // from disk without re-collecting the page.
+      const digestsPath = path.join(workDir, 'digests.json')
+      await fsp.writeFile(digestsPath, JSON.stringify({
+        page: url,
+        candidates: candidates.map((c) => ({ path: path.basename(c.path), url: c.url, source: c.source, digest: c.digest })),
+      }, null, 2) + '\n', 'utf8')
+      return { runDir, workDir, digestsPath, candidates, total: candidates.length, downloaded: rawCandidates.length }
     },
   })
 
@@ -2245,7 +2292,7 @@ export function apply(ctx, rawConfig = {}) {
       maxCount: { type: 'number', description: 'Maximum prepared candidates (default 5: thumbnail + up to 4 more).' },
       protectedIndices: { type: 'array', items: { type: 'number' }, description: 'Optional 1-based input indices that must never be rejected or dropped (e.g. [1] for the video thumbnail).' },
 
-      workDir: { type: 'string', description: 'Optional output directory; defaults to a subfolder of the plugin temp dir.' },
+      workDir: { type: 'string', description: 'Optional run directory (e.g. the runDir returned by another tool); outputs go to <workDir>/photos/candidates and previews to <workDir>/photos/previews. Defaults to the run directory of the first input image, or a fresh one.' },
       hint: { type: 'string', description: 'Optional hint, e.g. the dish name, to guide the ranking.' },
     },
     output: {
@@ -2268,6 +2315,7 @@ export function apply(ctx, rawConfig = {}) {
         },
         ranked: { type: 'array', items: { type: 'number' } },
         model: 'string',
+        runDir: 'string',
       }, ['outputDir', 'candidates', 'ranked', 'model']),
       render: (_args, value) => textBlock(
         `prepared ${value.candidates.length} photo candidate(s) in ${value.outputDir}\n\n`
@@ -2303,9 +2351,11 @@ export function apply(ctx, rawConfig = {}) {
           .filter((k) => Number.isInteger(k) && k >= 1),
       )
       const maxCount = Math.min(Math.max(args.maxCount ?? cfg.photoMaxCount, 1), 6)
-      const base = await resolveOut(exec, args.workDir ?? cfg.tempDir)
-      const workDir = path.join(base, 'photos', `prepared-${Date.now()}`)
-      const previewsDir = path.join(workDir, 'previews')
+      const runDir = args.workDir
+        ? path.resolve(String(args.workDir))
+        : (runDirFromPath(images[0]) || await createRunDir(exec, 'photos'))
+      const photosDir = path.join(runDir, 'photos')
+      const previewsDir = path.join(photosDir, 'previews')
       await fsp.mkdir(previewsDir, { recursive: true })
 
       // Content dedup before ranking: near-identical photos (same image at different
@@ -2577,7 +2627,7 @@ export function apply(ctx, rawConfig = {}) {
       // (distinctness is already guaranteed by the dedup + the finalize call).
       const maxSize = Number(cfg.photoMaxSize) || 1600
       const quality = Number(cfg.photoQuality) || 3
-      const outDir = path.join(workDir, 'out')
+      const outDir = path.join(photosDir, 'candidates')
       await fsp.mkdir(outDir, { recursive: true })
       const candidates = []
       for (const idx1 of ranked) {
@@ -2614,7 +2664,59 @@ export function apply(ctx, rawConfig = {}) {
         candidates.push({ rank, index: m.srcIdx, path: out, width: dims.width, height: dims.height, bytes: stat.size })
       }
       if (candidates.length === 0) throw new Error('no candidates could be prepared')
-      return { outputDir: outDir, candidates, ranked: candidates.map((c) => c.index), model: cfg.photoModel }
+      return { outputDir: outDir, candidates, ranked: candidates.map((c) => c.index), model: cfg.photoModel, runDir }
+    },
+  })
+
+  tools.push({
+    name: 'recipe_cleanup_runs',
+    description:
+      'Delete old recipe extraction runs under the plugin temp folder, keeping the newest `keep` runs. Runs hold '
+      + 'scratch evidence (page dumps, downloads, frames, photo candidates); recipe YAMLs in the recipes folder and '
+      + 'plugin state (.meta) are never touched. Returns what was deleted.',
+    parameters: {
+      keep: { type: 'number', description: 'Number of newest runs to keep (default from the plugin config, cleanupKeep).' },
+    },
+    output: {
+      schema: outputSchema({
+        deleted: { type: 'array', items: { type: 'string' } },
+        freedBytes: 'number',
+        kept: 'number',
+      }, ['deleted', 'kept']),
+      render: (_args, value) => textBlock(
+        `deleted ${value.deleted.length} run(s), kept ${value.kept}\n\n${value.deleted.map((p) => `- ${p}`).join('\n')}`,
+      ),
+    },
+    timeoutMs: 120000,
+    async execute(args, exec) {
+      const keep = Math.max(Number(args.keep ?? cfg.cleanupKeep) || 0, 0)
+      const runsDir = path.join(await resolveOut(exec, cfg.tempDir), 'runs')
+      let entries = []
+      try { entries = await fsp.readdir(runsDir) } catch { return { deleted: [], freedBytes: 0, kept: 0 } }
+      const dirs = []
+      for (const name of entries) {
+        const dir = path.join(runsDir, name)
+        try {
+          if ((await fsp.stat(dir)).isDirectory()) dirs.push(dir)
+        } catch { /* skip */ }
+      }
+      dirs.sort()
+      const toDelete = dirs.slice(0, Math.max(0, dirs.length - keep))
+      let freedBytes = 0
+      const sumBytes = async (dir) => {
+        for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+          const child = path.join(dir, entry.name)
+          if (entry.isDirectory()) await sumBytes(child)
+          else {
+            try { freedBytes += (await fsp.stat(child)).size } catch { /* ignore */ }
+          }
+        }
+      }
+      for (const dir of toDelete) {
+        await sumBytes(dir).catch(() => {})
+        await fsp.rm(dir, { recursive: true, force: true })
+      }
+      return { deleted: toDelete, freedBytes, kept: Math.max(0, dirs.length - toDelete.length) }
     },
   })
 
@@ -2626,7 +2728,7 @@ export function apply(ctx, rawConfig = {}) {
       + 'ingredient group headers must end with ":" and sections are separated by a blank line, notes become a numbered '
       + 'list (plain when there is only one note), and the difficulty, rating, nutritional_info, and categories fields '
       + 'are always omitted. '
-      + 'Saves to the workspace recipes folder by default; an existing filename gets a -2, -3… suffix instead of being overwritten. '
+      + 'Saves to the workspace recipes folder by default; when the filename already exists, the tool asks the user for approval to replace the existing file, and fails without writing when that approval is denied or unavailable. '
       + 'Returns the canonicalized recipe it actually wrote.',
     parameters: {
       recipeJson: {
@@ -2719,9 +2821,26 @@ export function apply(ctx, rawConfig = {}) {
       const base = sanitizeFilename(args.filename ?? name)
       const dir = await resolveOut(exec, args.outputDir ?? cfg.outputDir)
       await fsp.mkdir(dir, { recursive: true })
-      let target = path.join(dir, `${base}.yaml`)
-      for (let n = 2; await fsp.access(target).then(() => true, () => false); n += 1) {
-        target = path.join(dir, `${base}-${n}.yaml`)
+      const target = path.join(dir, `${base}.yaml`)
+      const exists = await fsp.access(target).then(() => true, () => false)
+      if (exists) {
+        // One stable name per recipe: an existing file is never silently replaced
+        // or silently duplicated — the user must approve the overwrite.
+        const approval = ctx.approval
+        const agent = ctx.agents && typeof ctx.agents.currentInitiator === 'function' ? ctx.agents.currentInitiator() : undefined
+        if (!approval || !agent) {
+          throw new Error(`recipe not saved: a file named ${path.basename(target)} already exists and the approval service is unavailable — nothing was overwritten`)
+        }
+        const outcome = await approval.request({
+          agent,
+          toolName: 'recipe_write_paprika_yaml',
+          reason: `Replace the existing recipe file ${path.basename(target)}?`,
+          displayReason: { en: `A recipe file named "${path.basename(target)}" already exists. Allow replacing it with the newly extracted recipe?` },
+          signal: exec.signal,
+        })
+        if (outcome !== 'allowed-once') {
+          throw new Error(`recipe not saved: existing file ${path.basename(target)} left untouched (approval outcome: ${outcome})`)
+        }
       }
       await fsp.writeFile(target, content, 'utf8')
       return { path: target, name, content, recipe: canonical, photoIncluded: photoB64.length > 0 }

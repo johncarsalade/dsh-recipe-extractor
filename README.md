@@ -63,20 +63,21 @@ disable step). Untested in this DSH version — verify before relying on it.
 
 | Tool | Purpose |
 | --- | --- |
-| `recipe_download_media` | Download video/subtitle files from a URL into the plugin temp folder (plain fetch). |
+| `recipe_download_media` | Download video/subtitle files from a URL into the run's `media/` folder (plain fetch; `workDir` = the run directory). |
 | `recipe_probe_media` | ffprobe summary: duration, streams, codecs, dimensions. |
 | `recipe_extract_audio` | 16 kHz mono WAV extraction for ASR. |
-| `recipe_extract_frames` | Frame sampling + 4×4 contact sheets for OCR judging. |
+| `recipe_extract_frames` | Frame sampling + 4×4 contact sheets (`video-frames/` + `ocr-sheets/` in the run directory) for OCR judging. |
 | `recipe_asr_transcribe` | OpenRouter speech-to-text (`qwen/qwen3-asr-1.7b`). |
-| `recipe_ocr_frames` | OpenRouter vision OCR (`perceptron/perceptron-mk1`): judge frames, then transcribe. |
-| `recipe_fetch_web_text` | Fetch a web page via the Apify `web-fetch` actor (paid, per fetched page, intended) and save the markdown to the plugin temp folder; returns the file path and a short preview. Fails fast — no fallback. |
+| `recipe_ocr_frames` | OpenRouter vision OCR (`perceptron/perceptron-mk1`): judge frames, then transcribe; takes the run directory containing `video-frames/` + `ocr-sheets/`. |
+| `recipe_fetch_web_text` | Fetch a web page via the Apify `web-fetch` actor (paid, per fetched page, intended) and save the markdown into a run directory; returns the file path, a short preview, and `runDir`. Fails fast — no fallback. |
 | `recipe_browser_dual_units` | Get both unit systems for a web recipe via Browser Use (paid, ~cents per use): finds the toggle, captures before/after ingredient lists, validates, returns `found: false` with a reason on any failure (soft-skip). Runs on a direct connection by default; a blocked attempt retries once through the residential proxy. |
 | `recipe_canonicalize_ingredients` | Canonical-line producer for every recipe: metric-first lines (`X g` solids, `X g / Y ml` liquids), typography normalized, computed Canadian references for liquids (250-ml cup, US Tbsp/tsp); imperial volume/weight lines get metric from the bundled ExactCup/units data; metric and non-English lines pass through with typography only. |
-| `recipe_collect_web_photos` | Harvest candidate dish-photo URLs from a recipe page (og:image, schema.org, `<img>`) with structural digests, download them, and dedup near-identical variants (URL canonicalization + perceptual hash). |
-| `recipe_prepare_photo_candidates` | Vision-ranked photo card (qwen4, latency-routed, parallel chunks): dedup → ranking → one Finalize call that keeps distinct, overlay-free shots (thumbnail always first, serving shot discovered per chunk and enforced), largest-square crops with optional slight zoom, ≤1600 px. Accepts a frames directory in `images`. |
+| `recipe_collect_web_photos` | Harvest candidate dish-photo URLs from a recipe page (og:image, schema.org, `<img>`) with structural digests, download them into `photos/collected/`, persist `digests.json`, and dedup near-identical variants (URL canonicalization + perceptual hash). |
+| `recipe_prepare_photo_candidates` | Vision-ranked photo card (qwen4, latency-routed, parallel chunks): dedup → ranking → one Finalize call that keeps distinct, overlay-free shots (thumbnail always first, serving shot discovered per chunk and enforced), largest-square crops with optional slight zoom, ≤1600 px. Accepts a frames directory in `images`; writes `photos/candidates/` (previews in `photos/previews/`) in the run directory. |
 | `recipe_youtube_info` | yt-dlp metadata for a YouTube video/Short: title, full description (inline, uncapped), thumbnail, videoId, duration, the video's `language`, and the chosen subtitle track (`subtitleTrack` + `subtitleTrackUrl`). |
 | `recipe_subtitle_to_text` | Shared subtitle converter for both video sources: SRT/VTT/json3 (local path or URL) → cue-line text saved to a `.txt` file; consecutive duplicate lines collapsed. |
 | `recipe_youtube_download` | yt-dlp download: best ≤1080p short-side video + audio merged to mp4; `videoId` from `recipe_youtube_info` names the file; fail-fast on missing binary or bot checks. |
+| `recipe_cleanup_runs` | Prune old extraction runs, keeping the newest `keep` runs (default `cleanupKeep`); never touches the `recipes/` output or plugin state. |
 | `recipe_write_paprika_yaml` | Validate, normalize to the standard format, and save the Paprika YAML file (optional base64 `photo:` via `photoPath`). |
 
 ## Standard recipe format
@@ -112,7 +113,8 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
     photoParallel: 8  # ranking chunks in parallel waves
     openrouterBaseUrl: https://openrouter.ai/api/v1
     ytDlpPath: yt-dlp            # YouTube metadata + downloads
-    tempDir: .recipe-extractor   # media work files, relative to the session workspace
+    tempDir: .recipe-extractor   # work files, relative to the session workspace (see "Work files" below)
+    cleanupKeep: 3               # newest extraction runs kept by recipe_cleanup_runs
     outputDir: recipes           # YAML output, relative to the session workspace
     photoMaxSize: 1600           # max photo edge in px before base64
     photoMaxCount: 5             # thumbnail + up to 4 more shots
@@ -128,6 +130,15 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
     frameScale: 1280             # full-res frame width for stage-2 OCR
     sheetScale: 480              # contact-sheet cell width for stage-1 judging
 ```
+
+## Work files
+
+Every extraction writes into its own run under `.recipe-extractor/runs/<slug>-<ts>/` —
+`page.dump` (RedNote), `<host>.md` (web), `<track>.subtitles.txt`, `media/` (video/cover/
+audio), `video-frames/` + `ocr-sheets/`, and `photos/` (`collected/`, `candidates/`,
+`previews/`). The first tool in a flow returns `runDir`; later tools take it as `workDir`.
+Recipe YAMLs live in `recipes/` and plugin state in `.meta/` — both outside `runs/` and
+never pruned. Old runs are cleaned up with `recipe_cleanup_runs` (keeps the newest N).
 
 ## Troubleshooting
 
