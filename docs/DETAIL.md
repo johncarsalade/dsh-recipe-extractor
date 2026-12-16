@@ -1,0 +1,1 @@
+![Recipe extractor pipeline: video and web sources flow into a photo-selection card with three labeled photo options (the recommended one ringed in red) and a no-photo option, then the chosen recipe is saved as a Paprika-importable YAML file](preview.svg)

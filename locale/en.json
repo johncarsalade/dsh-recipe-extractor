@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Recipe extractor",
-    "description": "Extracts recipes from Xiaohongshu (RedNote) links, recipe web pages, and pasted text. Downloads and transcribes videos with OpenRouter ASR and OCR, reconciles the result with the main agent, and saves Paprika-importable YAML files into the workspace's recipes folder."
+    "description": "Extract a recipe from a Xiaohongshu (RedNote) share link, a YouTube video, a recipe web page, or pasted text, and save a Paprika-importable YAML file into the workspace's recipes folder. RedNote and YouTube run fully locally with yt-dlp (subtitles first, then OpenRouter audio transcription and frame OCR); web pages are fetched through the Apify web-fetch actor, with optional Browser Use dual-unit capture; vision ranking assembles a photo card so you can pick the recipe photo. Requires RECIPE_EXTRACTOR_OPENROUTER_API_KEY in the DSH credential store (web pages add RECIPE_EXTRACTOR_APIFY_TOKEN, dual units add RECIPE_EXTRACTOR_BROWSER_USE_API_KEY). To use it, ask the agent to extract a recipe from any of those sources.",
+    "detail": "docs/DETAIL.md"
   }
 }

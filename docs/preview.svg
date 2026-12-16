@@ -1,0 +1,91 @@
+<svg width="640" height="300" viewBox="0 0 640 300" xmlns="http://www.w3.org/2000/svg">
+  <rect width="640" height="300" fill="#F7F5F2"/>
+  <defs>
+    <linearGradient id="r11" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#E8623F"/>
+      <stop offset="1" stop-color="#C7472A"/>
+    </linearGradient>
+  </defs>
+  <!-- video source chip (center 115) -->
+  <g>
+    <rect x="36" y="87" width="96" height="56" rx="9" fill="#FFFFFF" stroke="#D8DCE3" stroke-width="2"/>
+    <rect x="44" y="95" width="80" height="40" rx="7" fill="#2B2F36"/>
+    <circle cx="84" cy="115" r="11" fill="url(#r11)"/>
+    <polygon points="80,110 80,120 91,115" fill="#FFFFFF"/>
+    <rect x="48" y="130" width="72" height="3" rx="1.5" fill="#4A515C"/>
+    <rect x="48" y="130" width="38" height="3" rx="1.5" fill="#E8623F"/>
+  </g>
+  <!-- web source chip (center 182) -->
+  <g>
+    <rect x="36" y="151" width="96" height="62" rx="9" fill="#FFFFFF" stroke="#D8DCE3" stroke-width="2"/>
+    <circle cx="54" cy="165" r="2.5" fill="#C9CDD4"/>
+    <circle cx="62" cy="165" r="2.5" fill="#C9CDD4"/>
+    <circle cx="70" cy="165" r="2.5" fill="#C9CDD4"/>
+    <rect x="44" y="172" width="72" height="7" rx="3.5" fill="#EDEFF3"/>
+    <rect x="44" y="186" width="48" height="6" rx="3" fill="#C9CDD4"/>
+    <rect x="44" y="196" width="40" height="6" rx="3" fill="#C9CDD4"/>
+    <rect x="96" y="184" width="28" height="20" rx="4" fill="#F4E3D7"/>
+    <circle cx="110" cy="194" r="5" fill="#C96A45"/>
+  </g>
+  <!-- arrows: chip centers to the card edge, card center to the yaml edge -->
+  <g fill="none" stroke="#B4BAC6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M136 115 h14"/>
+    <path d="M146 110 l6 5 -6 5"/>
+    <path d="M136 182 h14"/>
+    <path d="M146 177 l6 5 -6 5"/>
+    <path d="M424 150 h14"/>
+    <path d="M434 145 l6 5 -6 5"/>
+  </g>
+  <!-- photo picker card: 20px rhythm, y=46..254 -->
+  <g>
+    <rect x="156" y="46" width="264" height="208" rx="12" fill="#FFFFFF" stroke="#D8DCE3" stroke-width="2"/>
+    <rect x="172" y="66" width="232" height="22" rx="5" fill="#EDEFF3"/>
+    <rect x="180" y="72" width="104" height="10" rx="5" fill="#B6BCC6"/>
+    <g>
+      <rect x="172" y="108" width="72" height="84" rx="8" fill="#FFFFFF" stroke="#D8DCE3" stroke-width="2"/>
+      <rect x="176" y="112" width="64" height="60" rx="6" fill="#F4E3D7"/>
+      <rect x="176" y="112" width="64" height="60" rx="6" fill="none" stroke="url(#r11)" stroke-width="4"/>
+      <circle cx="180" cy="116" r="7" fill="url(#r11)"/>
+      <path d="M192 152 a16 16 0 0 0 32 0 z" fill="#C96A45" opacity="0.9"/>
+      <path d="M202 136 q3 -6 0 -11 M214 136 q3 -6 0 -11" stroke="#D98F6E" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+      <circle cx="201" cy="155" r="2.5" fill="#A85530"/>
+      <circle cx="215" cy="157" r="2.5" fill="#A85530"/>
+      <rect x="176" y="176" width="64" height="10" rx="5" fill="#EDEFF3"/>
+      <rect x="178" y="179" width="46" height="4" rx="2" fill="#B6BCC6"/>
+    </g>
+    <g>
+      <rect x="252" y="108" width="72" height="84" rx="8" fill="#FFFFFF" stroke="#D8DCE3" stroke-width="2"/>
+      <rect x="256" y="112" width="64" height="60" rx="6" fill="#E9E4DC"/>
+      <path d="M272 152 a16 16 0 0 0 32 0 z" fill="#A99A82" opacity="0.85"/>
+      <circle cx="282" cy="155" r="2.5" fill="#8A7E68"/>
+      <circle cx="294" cy="157" r="2.5" fill="#8A7E68"/>
+      <rect x="256" y="176" width="64" height="10" rx="5" fill="#EDEFF3"/>
+      <rect x="258" y="179" width="34" height="4" rx="2" fill="#B6BCC6"/>
+    </g>
+    <g>
+      <rect x="332" y="108" width="72" height="84" rx="8" fill="#FFFFFF" stroke="#D8DCE3" stroke-width="2"/>
+      <rect x="336" y="112" width="64" height="60" rx="6" fill="#EDE8E0"/>
+      <circle cx="368" cy="146" r="14" fill="#A99A82" opacity="0.85"/>
+      <rect x="338" y="116" width="28" height="7" rx="3.5" fill="#C7BBA9" opacity="0.85"/>
+      <rect x="336" y="176" width="64" height="10" rx="5" fill="#EDEFF3"/>
+      <rect x="338" y="179" width="34" height="4" rx="2" fill="#B6BCC6"/>
+    </g>
+    <rect x="172" y="212" width="232" height="22" rx="11" fill="#FFFFFF" stroke="#D8DCE3" stroke-width="2"/>
+    <rect x="260" y="221" width="56" height="4" rx="2" fill="#B6BCC6"/>
+  </g>
+  <!-- saved yaml: same top/bottom as the card -->
+  <g>
+    <rect x="444" y="46" width="160" height="208" rx="10" fill="#FDFDFC" stroke="#D8DCE3" stroke-width="2"/>
+    <rect x="444" y="46" width="48" height="12" rx="4" fill="url(#r11)"/>
+    <rect x="462" y="80" width="124" height="10" rx="5" fill="#3A3F47"/>
+    <rect x="462" y="100" width="104" height="7" rx="3.5" fill="#9AA1AC"/>
+    <rect x="462" y="114" width="114" height="7" rx="3.5" fill="#9AA1AC"/>
+    <rect x="462" y="128" width="82" height="7" rx="3.5" fill="#9AA1AC"/>
+    <rect x="462" y="149" width="120" height="7" rx="3.5" fill="#C9CDD4"/>
+    <rect x="462" y="163" width="66" height="7" rx="3.5" fill="#C9CDD4"/>
+    <rect x="462" y="177" width="94" height="7" rx="3.5" fill="#C9CDD4"/>
+    <rect x="462" y="191" width="74" height="7" rx="3.5" fill="#C9CDD4"/>
+    <rect x="572" y="188" width="24" height="24" rx="5" fill="#F4E3D7"/>
+    <circle cx="584" cy="200" r="5" fill="#C96A45"/>
+  </g>
+</svg>

@@ -16,7 +16,8 @@
     "README.md",
     "locale/*.json",
     "icon.png",
-    "data/*.json"
+    "data/*.json",
+    "docs"
   ],
   "dsh": {
     "bundle": {
