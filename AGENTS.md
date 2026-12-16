@@ -12,10 +12,11 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 | --- | --- |
 | `index.js` | Host plugin: all tools (no `@deepseek-ai/*` imports — services via `ctx` only) |
 | `SKILL.md` | The `recipe-extractor` skill: orchestration rules the main agent follows (read at apply time) |
-| `cordis.patch.yml` | Bundle patch: only the `recipe-extractor` row (image-tools comes from its own composed bundle) |
+| `cordis.patch.yml` | Bundle patch: only the `recipe-extractor` row, named as the subpath plugin `@local/dsh-recipe-extractor/extractor` (its own row metadata in `extractor/locale/`; image-tools comes from its own composed bundle) |
 | `package.json` | Bundle manifest (`dsh.bundle`), exports, files |
 | `README.md` | Human docs; keep in sync with tool changes |
 | `icon.png` | Plugin icon (exact Paprika artwork, private use only) |
+| `extractor/locale/*.json` | Subpath-row metadata: the SHORT description shown in the detail page's Components section |
 
 ## Hard rules (established with the user — do not change without asking)
 
