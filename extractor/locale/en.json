@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Recipe extractor",
-    "description": "Turns RedNote links, YouTube videos, web pages, or pasted text into Paprika YAML recipes."
+    "description": "Extracts recipes from RedNote links, YouTube videos, web pages, or pasted text into Paprika-importable YAML files."
   }
 }
