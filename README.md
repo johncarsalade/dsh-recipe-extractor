@@ -5,6 +5,8 @@ kind: "package-bundle"
 
 # Recipe Extractor
 
+![DSH](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjohncarsalade%2Fdsh-recipe-extractor%2Fmain%2Fpackage.json&query=%24.engines.dsh&label=DSH&color=4D6BFE&logo=deepseek&logoColor=white&prefix=%5E)
+
 A native DeepSeek Harness plugin that extracts recipes from Xiaohongshu (RedNote) share links, YouTube videos, recipe web pages, or pasted text, and saves a YAML file you can import into [Paprika Recipe Manager](https://www.paprikaapp.com/help/v4/mac/settings/#importrecipes) (File → Import…).
 
 ## Summary
