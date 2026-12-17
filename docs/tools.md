@@ -26,8 +26,8 @@ below. This file is the canonical reference — the README summarizes, this file
   optional `headSec`/`tailSec` windows merged on overlap). Downloads land in
   `<runDir>/media`; required `purpose` chooses the home: `'ocr'` writes
   `<runDir>/ocr/video-frames` + `<runDir>/ocr/sheets`, `'photo'` writes
-  `<runDir>/photos/frames` with no sheets (both accept `workDir`, default a fresh run
-  directory).
+  `<runDir>/photos/video-frames` with no sheets (both accept `workDir`, default a fresh
+  run directory).
 - `recipe_asr_transcribe` — OpenRouter `qwen/qwen3-asr-1.7b` via `/audio/transcriptions`
   (base64 `input_audio`, format `wav`). WAVs over ~24 MB are ffmpeg-split into ~9-minute
   segments, transcribed sequentially, and concatenated (no duration cap).

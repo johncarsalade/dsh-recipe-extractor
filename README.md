@@ -98,7 +98,7 @@ The pipeline stages and the tools behind them (full reference in [docs/tools.md]
 - The chosen photo is square-cropped, capped at 1600×1600 JPEG, and base64-encoded into the `photo:` field.
 - An existing filename asks for approval before being replaced.
 
-Each extraction writes its own run under `.recipe-extractor/runs/<slug>-<ts>/` (`page.dump`, `<host>.md`, subtitles, `media/`, `ocr/` with `video-frames/` + `sheets/`, and `photos/` with `frames/` + `collected/` + `candidates/` + `previews/`). Recipe YAMLs and plugin state live outside `runs/` and are never pruned.
+Each extraction writes its own run under `.recipe-extractor/runs/<slug>-<ts>/` (`page.dump`, `<host>.md`, subtitles, `media/`, `ocr/` with `video-frames/` + `sheets/`, and `photos/` with `video-frames/` + `collected/` + `candidates/` + `previews/`). Recipe YAMLs and plugin state live outside `runs/` and are never pruned.
 
 Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extractor` row; the defaults are documented in [AGENTS.md](AGENTS.md#config-defaults-plugin-row-config).
 
@@ -167,7 +167,7 @@ runs/<slug>-<ts>/
 │   ├── video-frames/          # frames the OCR model reads
 │   └── sheets/                # 4×4 contact sheets for OCR judging (disposable)
 └── photos/                    # photo pipeline: everything the card consumes/produces
-    ├── frames/                # frames sampled for the photo card (head/tail windows)
+    ├── video-frames/          # frames sampled for the photo card (head/tail windows)
     ├── collected/             # web harvest + digests.json
     ├── candidates/            # the final card: candidate-1..5.jpg
     └── previews/              # ranking downscales

@@ -127,7 +127,7 @@ runs/<slug>-<ts>/
 │   ├── video-frames/          # frames the OCR model reads
 │   └── sheets/                # 4×4 contact sheets for OCR judging (disposable)
 └── photos/                    # photo pipeline: everything the card consumes/produces
-    ├── frames/                # frames sampled for the photo card (head/tail windows)
+    ├── video-frames/          # frames sampled for the photo card (head/tail windows)
     ├── collected/             # web harvest + digests.json (re-run prepare from disk)
     ├── candidates/            # the final card: candidate-1..5.jpg
     └── previews/              # ranking downscales (disposable)

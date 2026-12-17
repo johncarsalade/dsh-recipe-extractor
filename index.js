@@ -730,7 +730,7 @@ export function apply(ctx, rawConfig = {}) {
       headSec: { type: 'number', description: 'Optional: also sample the first N seconds (photo windows).' },
       tailSec: { type: 'number', description: 'Optional: also sample the last N seconds (photo windows).' },
       workDir: { type: 'string', description: 'Optional run directory (e.g. the runDir returned by another tool). Defaults to a fresh run directory.' },
-      purpose: { type: 'string', required: true, description: "Which pipeline the frames serve: 'ocr' writes frames to <workDir>/ocr/video-frames and contact sheets to <workDir>/ocr/sheets; 'photo' writes frames to <workDir>/photos/frames and builds no sheets." },
+      purpose: { type: 'string', required: true, description: "Which pipeline the frames serve: 'ocr' writes frames to <workDir>/ocr/video-frames and contact sheets to <workDir>/ocr/sheets; 'photo' writes frames to <workDir>/photos/video-frames and builds no sheets." },
     },
     output: {
       schema: outputSchema({
@@ -766,7 +766,7 @@ export function apply(ctx, rawConfig = {}) {
         throw new Error("purpose is required and must be 'ocr' or 'photo'")
       }
       const isPhoto = purpose === 'photo'
-      const framesDir = path.join(runDir, isPhoto ? 'photos' : 'ocr', isPhoto ? 'frames' : 'video-frames')
+      const framesDir = path.join(runDir, isPhoto ? 'photos' : 'ocr', 'video-frames')
       const sheetsDir = path.join(runDir, 'ocr', 'sheets')
       await fsp.mkdir(framesDir, { recursive: true })
       await fsp.mkdir(sheetsDir, { recursive: true })
