@@ -123,9 +123,11 @@ runs/<slug>-<ts>/
 ├── <host-slug>.md             # web text
 ├── <track>.subtitles.txt      # video flows
 ├── media/                     # the source's own files: video.mp4, cover.jpg, audio.wav
-├── video-frames/              # frames sampled from the video (photo + OCR inputs)
-├── ocr-sheets/                # 4×4 contact sheets for OCR judging (disposable)
-└── photos/
+├── ocr/                       # OCR pipeline: even-spread sampling for text judging
+│   ├── video-frames/          # frames the OCR model reads
+│   └── sheets/                # 4×4 contact sheets for OCR judging (disposable)
+└── photos/                    # photo pipeline: everything the card consumes/produces
+    ├── frames/                # frames sampled for the photo card (head/tail windows)
     ├── collected/             # web harvest + digests.json (re-run prepare from disk)
     ├── candidates/            # the final card: candidate-1..5.jpg
     └── previews/              # ranking downscales (disposable)

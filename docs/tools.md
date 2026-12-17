@@ -24,14 +24,17 @@ below. This file is the canonical reference — the README summarizes, this file
   `recipe_extract_frames` — media pipeline (ffmpeg, 16 kHz mono WAV; frames with
   even-spread sampling: effective interval = max(`minIntervalSec`, span/`maxFrames`),
   optional `headSec`/`tailSec` windows merged on overlap). Downloads land in
-  `<runDir>/media`; frames/sheets go to `<runDir>/video-frames` + `<runDir>/ocr-sheets`
-  (both accept `workDir`, default a fresh run directory).
+  `<runDir>/media`; required `purpose` chooses the home: `'ocr'` writes
+  `<runDir>/ocr/video-frames` + `<runDir>/ocr/sheets`, `'photo'` writes
+  `<runDir>/photos/frames` with no sheets (both accept `workDir`, default a fresh run
+  directory).
 - `recipe_asr_transcribe` — OpenRouter `qwen/qwen3-asr-1.7b` via `/audio/transcriptions`
   (base64 `input_audio`, format `wav`). WAVs over ~24 MB are ffmpeg-split into ~9-minute
   segments, transcribed sequentially, and concatenated (no duration cap).
 - `recipe_ocr_frames` — OpenRouter `perceptron/perceptron-mk1`: judge ALL contact sheets,
   then transcribe every selected frame (no caps); duplicate transcriptions are dropped by
-  normalized text. Takes the `framesDir` (run dir) containing `video-frames/` + `ocr-sheets/`.
+  normalized text. Takes the `framesDir` (run dir) containing the `ocr/` subdirectory
+  (`video-frames/` + `sheets/`).
 - `recipe_fetch_web_text` — Apify `web-fetch` via Apify REST; saves markdown as
   `<workDir or fresh runDir>/<host-slug>.md` and returns path + preview + `runDir`. Fail-fast.
 - `recipe_browser_dual_units` — Browser Use Cloud API v4: the agent finds the unit toggle,

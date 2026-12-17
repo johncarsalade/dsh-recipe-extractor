@@ -96,7 +96,7 @@ The pipeline stages and the tools behind them (full reference in [docs/tools.md]
 - The chosen photo is square-cropped, capped at 1600×1600 JPEG, and base64-encoded into the `photo:` field.
 - An existing filename asks for approval before being replaced.
 
-Each extraction writes its own run under `.recipe-extractor/runs/<slug>-<ts>/` (`page.dump`, `<host>.md`, subtitles, `media/`, `video-frames/` + `ocr-sheets/`, `photos/`). Recipe YAMLs and plugin state live outside `runs/` and are never pruned.
+Each extraction writes its own run under `.recipe-extractor/runs/<slug>-<ts>/` (`page.dump`, `<host>.md`, subtitles, `media/`, `ocr/` with `video-frames/` + `sheets/`, and `photos/` with `frames/` + `collected/` + `candidates/` + `previews/`). Recipe YAMLs and plugin state live outside `runs/` and are never pruned.
 
 Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extractor` row; the defaults are documented in [AGENTS.md](AGENTS.md#config-defaults-plugin-row-config).
 
@@ -124,7 +124,7 @@ flowchart TD
     B -- yes --> S["recipe_subtitle_to_text"]
     B -- no --> ASR["extract_audio → asr_transcribe"]
     A --> D["download video → runDir/media"]
-    D --> F["extract_frames → video-frames/ + ocr-sheets/"]
+    D --> F["extract_frames → ocr/video-frames + ocr/sheets"]
     F --> OCR{"description has ingredients?"}
     OCR -- no --> OC["recipe_ocr_frames"]
     S --> AGENT["reconcile evidence"]
@@ -161,9 +161,11 @@ runs/<slug>-<ts>/
 ├── <host-slug>.md             # web text
 ├── <track>.subtitles.txt      # video flows
 ├── media/                     # video.mp4, cover.jpg, audio.wav
-├── video-frames/              # frames sampled from the video
-├── ocr-sheets/                # 4×4 contact sheets for OCR judging
-└── photos/
+├── ocr/                       # OCR pipeline: even-spread sampling for text judging
+│   ├── video-frames/          # frames the OCR model reads
+│   └── sheets/                # 4×4 contact sheets for OCR judging (disposable)
+└── photos/                    # photo pipeline: everything the card consumes/produces
+    ├── frames/                # frames sampled for the photo card (head/tail windows)
     ├── collected/             # web harvest + digests.json
     ├── candidates/            # the final card: candidate-1..5.jpg
     └── previews/              # ranking downscales

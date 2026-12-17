@@ -729,7 +729,8 @@ export function apply(ctx, rawConfig = {}) {
       maxFrames: { type: 'number', required: true, description: 'Frame budget, spread evenly across the sampled span.' },
       headSec: { type: 'number', description: 'Optional: also sample the first N seconds (photo windows).' },
       tailSec: { type: 'number', description: 'Optional: also sample the last N seconds (photo windows).' },
-      workDir: { type: 'string', description: 'Optional run directory (e.g. the runDir returned by another tool); frames go to <workDir>/video-frames and sheets to <workDir>/ocr-sheets. Defaults to a fresh run directory.' },
+      workDir: { type: 'string', description: 'Optional run directory (e.g. the runDir returned by another tool). Defaults to a fresh run directory.' },
+      purpose: { type: 'string', required: true, description: "Which pipeline the frames serve: 'ocr' writes frames to <workDir>/ocr/video-frames and contact sheets to <workDir>/ocr/sheets; 'photo' writes frames to <workDir>/photos/frames and builds no sheets." },
     },
     output: {
       schema: outputSchema({
@@ -741,7 +742,7 @@ export function apply(ctx, rawConfig = {}) {
         intervalSec: 'number',
         runDir: 'string',
       }, ['framesDir', 'sheetsDir', 'frames', 'sheets', 'durationSec', 'intervalSec']),
-      render: (_args, value) => textBlock(`extracted ${value.frames.length} frames to ${value.framesDir}; ${value.sheets.length} contact sheet(s) in ${value.sheetsDir}`),
+      render: (_args, value) => textBlock(`extracted ${value.frames.length} frames to ${value.framesDir}${value.sheets.length > 0 ? `; ${value.sheets.length} contact sheet(s) in ${value.sheetsDir}` : ' (no contact sheets)'}`),
     },
     timeoutMs: 600000,
     async execute(args, exec) {
@@ -760,8 +761,13 @@ export function apply(ctx, rawConfig = {}) {
       const interval = Math.max(minInterval, span / maxFrames)
       const stem = sanitizeFilename(path.basename(videoPath).replace(/\.[^.]+$/, '')) || 'video'
       const runDir = args.workDir ? path.resolve(String(args.workDir)) : await createRunDir(exec, stem)
-      const framesDir = path.join(runDir, 'video-frames')
-      const sheetsDir = path.join(runDir, 'ocr-sheets')
+      const purpose = String(args.purpose || '').toLowerCase()
+      if (purpose !== 'ocr' && purpose !== 'photo') {
+        throw new Error("purpose is required and must be 'ocr' or 'photo'")
+      }
+      const isPhoto = purpose === 'photo'
+      const framesDir = path.join(runDir, isPhoto ? 'photos' : 'ocr', isPhoto ? 'frames' : 'video-frames')
+      const sheetsDir = path.join(runDir, 'ocr', 'sheets')
       await fsp.mkdir(framesDir, { recursive: true })
       await fsp.mkdir(sheetsDir, { recursive: true })
       const scale = Number(cfg.frameScale) || 1280
@@ -795,17 +801,20 @@ export function apply(ctx, rawConfig = {}) {
         }
       }
       const frames = (await fsp.readdir(framesDir)).filter((f) => f.endsWith('.jpg')).sort().map((f) => path.join(framesDir, f))
-      const sheetCount = Math.max(1, Math.ceil(frames.length / 16))
-      const sheetScale = Number(cfg.sheetScale) || 480
-      await runChild(cfg.ffmpegPath, [
-        '-y', '-start_number', '1',
-        '-i', path.join(framesDir, 'frame_%04d.jpg'),
-        '-vf', `scale='min(${sheetScale},iw)':-2,tile=4x4`,
-        '-frames:v', String(sheetCount),
-        '-q:v', '3',
-        path.join(sheetsDir, 'sheet_%02d.jpg'),
-      ], { signal: exec.signal, timeoutMs: 600000 })
-      const sheets = (await fsp.readdir(sheetsDir)).filter((f) => f.endsWith('.jpg')).sort().map((f) => path.join(sheetsDir, f))
+      let sheets = []
+      if (!isPhoto) {
+        const sheetCount = Math.max(1, Math.ceil(frames.length / 16))
+        const sheetScale = Number(cfg.sheetScale) || 480
+        await runChild(cfg.ffmpegPath, [
+          '-y', '-start_number', '1',
+          '-i', path.join(framesDir, 'frame_%04d.jpg'),
+          '-vf', `scale='min(${sheetScale},iw)':-2,tile=4x4`,
+          '-frames:v', String(sheetCount),
+          '-q:v', '3',
+          path.join(sheetsDir, 'sheet_%02d.jpg'),
+        ], { signal: exec.signal, timeoutMs: 600000 })
+        sheets = (await fsp.readdir(sheetsDir)).filter((f) => f.endsWith('.jpg')).sort().map((f) => path.join(sheetsDir, f))
+      }
       return { framesDir, sheetsDir, frames, sheets, durationSec: info.durationSec, intervalSec: interval, runDir }
     },
   })
@@ -901,7 +910,7 @@ export function apply(ctx, rawConfig = {}) {
       + '(ingredients, steps, quantities, tips, burned-in subtitles). Stage 2 transcribes the '
       + 'text in the selected frames, dropping duplicate transcriptions. Returns the combined extracted text.',
     parameters: {
-      framesDir: { type: 'string', required: true, description: 'Run directory containing video-frames/ and ocr-sheets/ subdirectories produced by recipe_extract_frames.' },
+      framesDir: { type: 'string', required: true, description: 'Run directory containing the ocr/ subdirectory (video-frames/ + sheets/) produced by recipe_extract_frames with purpose: ocr.' },
       hint: { type: 'string', description: 'Optional hint about the recipe language or topic.' },
     },
     output: {
@@ -923,8 +932,8 @@ export function apply(ctx, rawConfig = {}) {
     timeoutMs: 900000,
     async execute(args, exec) {
       const framesDir = String(args.framesDir)
-      const framesPath = path.join(framesDir, 'video-frames')
-      const sheetsPath = path.join(framesDir, 'ocr-sheets')
+      const framesPath = path.join(framesDir, 'ocr', 'video-frames')
+      const sheetsPath = path.join(framesDir, 'ocr', 'sheets')
       const frames = (await fsp.readdir(framesPath)).filter((f) => f.endsWith('.jpg')).sort()
       const sheets = (await fsp.readdir(sheetsPath)).filter((f) => f.endsWith('.jpg')).sort()
       if (frames.length === 0) throw new Error('no frames found under ' + framesPath)
@@ -1808,7 +1817,7 @@ export function apply(ctx, rawConfig = {}) {
         subtitleTrackUrl: 'string',
       }, ['title', 'videoId']),
       render: (_args, value) => textBlock(
-        `${value.title}\nlanguage: ${value.language || '(unknown)'} · subtitle: ${value.subtitleTrack || 'none'}\n\n${value.description}`,
+        `${value.title}\nvideoId: ${value.videoId}\nthumbnail: ${value.thumbnailUrl || '(none)'}\nlanguage: ${value.language || '(unknown)'} · subtitle: ${value.subtitleTrack ? `${value.subtitleTrack} → ${value.subtitleTrackUrl}` : 'none'}\n\n${value.description}`,
       ),
     },
     timeoutMs: 300000,
