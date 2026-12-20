@@ -1,6 +1,6 @@
 # AGENTS.md — guidance for AI agents working on this plugin
 
-This is the **recipe-extractor** DeepSeek Harness bundle (`@local/dsh-recipe-extractor`).
+This is the **recipe-extractor** DeepSeek Harness bundle (`@johncarsalade/dsh-recipe-extractor`).
 It extracts recipes from Xiaohongshu (RedNote) links, web pages, and pasted text, reconciles
 them with the main agent, and writes Paprika-importable YAML files.
 
@@ -12,10 +12,10 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 | --- | --- |
 | `index.js` | Host plugin: all tools (no `@deepseek-ai/*` imports — services via `ctx` only) |
 | `SKILL.md` | The `recipe-extractor` skill: orchestration rules the main agent follows (read at apply time) |
-| `cordis.patch.yml` | Bundle patch: only the `recipe-extractor` row, named as the subpath plugin `@local/dsh-recipe-extractor/extractor` (its own row metadata in `extractor/locale/`; image-tools comes from its own composed bundle) |
+| `cordis.patch.yml` | Bundle patch: only the `recipe-extractor` row, named as the subpath plugin `@johncarsalade/dsh-recipe-extractor/extractor` (its own row metadata in `extractor/locale/`; image-tools comes from its own composed bundle) |
 | `package.json` | Bundle manifest (`dsh.bundle`), exports, files |
 | `README.md` | Human docs; keep in sync with tool changes |
-| `icon.png` | Plugin icon (exact Paprika artwork, private use only) |
+| `icon.svg` | Plugin icon: Tabler `pepper` outline (MIT, see `docs/THIRD_PARTY_NOTICES.md`), recolored `#BF381E` in a 36×36 viewBox |
 | `extractor/locale/*.json` | Subpath-row metadata: the SHORT description shown in the detail page's Components section |
 | `docs/tools.md` | Canonical tool reference (complete inventory) — linked from the README |
 | `docs/DETAIL.md` + `docs/preview.svg` | Bundle detail page: one feature image with alt text |

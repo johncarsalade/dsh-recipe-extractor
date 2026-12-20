@@ -116,7 +116,7 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
 <details>
 <summary>Maintainer details — click to expand</summary>
 
-The bundle's patch inserts one row, named as the subpath plugin `@local/dsh-recipe-extractor/extractor`, which registers the `recipe_*` tools and the `recipe-extractor` skill. The photo picker is `ask_user_choice`, provided by the separately-composed `dsh-plugin-image-tools` bundle.
+The bundle's patch inserts one row, named as the subpath plugin `@johncarsalade/dsh-recipe-extractor/extractor`, which registers the `recipe_*` tools and the `recipe-extractor` skill. The photo picker is `ask_user_choice`, provided by the separately-composed `dsh-plugin-image-tools` bundle.
 
 Video pipeline (RedNote + YouTube):
 
@@ -182,6 +182,7 @@ Local-first by design: RedNote and YouTube use local yt-dlp (no MCP server), the
 - [dsh-plugin-image-tools](https://github.com/johncarsalade/dsh-plugin-image-tools) — the photo-picker dependency.
 - [Paprika Recipe Manager — import](https://www.paprikaapp.com/help/v4/mac/settings/#importrecipes) — importing the saved YAML.
 - [docs/tools.md](docs/tools.md) — the complete tool reference.
+- [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md) — icon attribution (Tabler Icons, MIT).
 
 ## Model Experience
 

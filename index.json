@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Recipe extractor"
+  },
+  "plugins": [
+    {
+      "name": "@johncarsalade/dsh-recipe-extractor",
+      "title": "Recipe Extractor",
+      "description": "Extracts recipes from RedNote links, YouTube videos, web pages, or pasted text into Paprika-importable YAML files.",
+      "icon": "https://raw.githubusercontent.com/johncarsalade/dsh-recipe-extractor/main/icon.svg",
+      "author": "Jonathan Carsalade",
+      "homepage": "https://github.com/johncarsalade/dsh-recipe-extractor#readme",
+      "repository": {
+        "url": "https://github.com/johncarsalade/dsh-recipe-extractor"
+      },
+      "categories": [
+        "tools"
+      ],
+      "labels": [
+        "recipes",
+        "paprika"
+      ],
+      "keywords": [
+        "recipe",
+        "paprika",
+        "xiaohongshu",
+        "rednote",
+        "youtube"
+      ],
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1797792434,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/johncarsalade/dsh-recipe-extractor",
+            "commit": "<FILL-IN-40-HEX-COMMIT-OF-TAG-v1.0.0>"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.3"
+          }
+        }
+      ]
+    }
+  ]
+}

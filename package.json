@@ -1,15 +1,14 @@
 {
-  "name": "@local/dsh-recipe-extractor",
+  "name": "@johncarsalade/dsh-recipe-extractor",
   "version": "1.0.0",
-  "private": true,
   "type": "module",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.png",
+    "./icon": "./icon.svg",
     "./extractor": "./index.js",
     "./extractor/locale/*.json": "./extractor/locale/*.json",
-    "./extractor/icon": "./icon.png"
+    "./extractor/icon": "./icon.svg"
   },
   "files": [
     "index.js",
@@ -18,10 +17,10 @@
     "AGENTS.md",
     "README.md",
     "locale/*.json",
-    "icon.png",
     "data/*.json",
     "docs",
-    "extractor/locale/*.json"
+    "extractor/locale/*.json",
+    "icon.svg"
   ],
   "dsh": {
     "bundle": {

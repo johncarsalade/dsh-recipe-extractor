@@ -1,4 +1,4 @@
 - insert:
     - id: recipe-extractor
-      name: '@local/dsh-recipe-extractor/extractor'
+      name: '@johncarsalade/dsh-recipe-extractor/extractor'
       config: {}
