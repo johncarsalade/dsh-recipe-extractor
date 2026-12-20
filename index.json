@@ -35,7 +35,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/johncarsalade/dsh-recipe-extractor",
-            "commit": "<FILL-IN-40-HEX-COMMIT-OF-TAG-v1.0.0>"
+            "commit": "bfb56255306c115b40de31b1aefc41e5bba6a7e4"
           },
           "engines": {
             "dsh": "^0.3.0-rc.3"
