@@ -92,6 +92,9 @@ The complete tool inventory lives in [`docs/tools.md`](docs/tools.md). Read `doc
   In production (git/npm install) our row resolves the dependency and registers the same
   tools, so users install **either** this bundle **or** the fork bundle, never both. To
   bump the fork: publish a new `-ours.N` to npm, update the pin here, and reload this bundle.
+  **Verified end-to-end (2026-12-24, v1.0.1):** a store install of this bundle alone fetches
+  the npm sub-dependency, mounts the `image-tools` row, and the fork's *client* module loads
+  too — the photo cards render without the fork bundle being composed.
 - **No MCP row anymore**: RedNote was migrated off the Apify MCP client entirely — the
   `apify-mcp` row is removed from `cordis.patch.yml`. RedNote now uses local yt-dlp
   (`recipe_rednote_info`, direct stream preferred) and YouTube uses `recipe_youtube_info`
