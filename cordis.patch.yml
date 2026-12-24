@@ -2,3 +2,6 @@
     - id: recipe-extractor
       name: '@johncarsalade/dsh-recipe-extractor/extractor'
       config: {}
+    - id: image-tools
+      name: '@johncarsalade/dsh-plugin-image-tools'
+      config: {}

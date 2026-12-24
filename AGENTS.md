@@ -12,7 +12,7 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 | --- | --- |
 | `index.js` | Host plugin: all tools (no `@deepseek-ai/*` imports — services via `ctx` only) |
 | `SKILL.md` | The `recipe-extractor` skill: orchestration rules the main agent follows (read at apply time) |
-| `cordis.patch.yml` | Bundle patch: only the `recipe-extractor` row, named as the subpath plugin `@johncarsalade/dsh-recipe-extractor/extractor` (its own row metadata in `extractor/locale/`; image-tools comes from its own composed bundle) |
+| `cordis.patch.yml` | Bundle patch: two rows — `recipe-extractor` (the subpath plugin `@johncarsalade/dsh-recipe-extractor/extractor`, metadata in `extractor/locale/`) and `image-tools` (entry id distinct from the fork's `dsh-plugin-image-tools` so the rows never merge; mounted from our npm dependency, see Relations) |
 | `package.json` | Bundle manifest (`dsh.bundle`), exports, files |
 | `README.md` | Human docs; keep in sync with tool changes |
 | `icon.svg` | Plugin icon: Tabler `pepper` outline (MIT, see `docs/THIRD_PARTY_NOTICES.md`), recolored `#BF381E` in a 36×36 viewBox |
@@ -75,20 +75,23 @@ The complete tool inventory lives in [`docs/tools.md`](docs/tools.md). Read `doc
 
 ## Relations to other plugins
 
-- **`dsh-plugin-image-tools`** (user's fork): its own bundle, installed in the profile
-  from the pinned GitHub tag (`github:johncarsalade/dsh-plugin-image-tools#v0.7.4-ours.2`)
-  and composed directly via `dsh.profile.bundles` (0.3.0-rc.1 model: every bundle provides
-  its own row — our bundle declares ONLY `recipe-extractor`). The `dependencies` entry in
-  `package.json` documents the coupling and makes the plugin manager fetch the fork on
-  install. Coupling remains by tool name in SKILL.md prose only — our code never imports
-  it, and `ask_user_choice` is always available. To bump the fork: release a new `-ours.N`
-  tag, reinstall the profile bundle from the new tag via `plugin_manager`
-  (`install_bundle github:…#v<tag>`), update the pin here, and reload this bundle.
-  **Install notes (0.3.0-rc.1):** the old "single enabled provider" arrangement (fork row
-  disabled, our patch row providing the entry) is obsolete. Ensure the image-tools bundle
-  is present in `dsh.profile.bundles`; a GitHub install of this bundle should fetch the
-  declared dependency — whether it auto-adds it to the bundles list is UNVERIFIED, so the
-  install docs must say "install the fork bundle too" until proven.
+- **`@johncarsalade/dsh-plugin-image-tools`** (user's fork, published on npm): declared in
+  `package.json` as an **exact registry dependency** (`0.7.6-ours.4` — git specs are
+  blocked in subdependencies by pnpm 11's `blockExoticSubdeps` default, registry deps are
+  not). Our patch mounts the `image-tools` row, so a single-command install of
+  this bundle provides both rows; the row resolves from our bundle's installed dependency.
+  Coupling remains by tool name in SKILL.md prose only — our code never imports it.
+  **Dev profile:** our bundle is a link (no `node_modules`), so its `image-tools` row
+  cannot resolve the dependency and stays dormant (a harmless import warning) while the
+  fork bundle's own row (entry id `dsh-plugin-image-tools`) provides the photo picker.
+  Two hard-won composition rules: (1) the entry ids must differ — merging two rows with
+  the same id into one entry kills the entry when either import fails; (2) the fork
+  bundle must be composed **before** this bundle in `dsh.profile.bundles` — both rows
+  import the same module name, and at boot the rows resolve in bundle order, so the fork's
+  row must win the import race and cache the name before our link-based row fails.
+  In production (git/npm install) our row resolves the dependency and registers the same
+  tools, so users install **either** this bundle **or** the fork bundle, never both. To
+  bump the fork: publish a new `-ours.N` to npm, update the pin here, and reload this bundle.
 - **No MCP row anymore**: RedNote was migrated off the Apify MCP client entirely — the
   `apify-mcp` row is removed from `cordis.patch.yml`. RedNote now uses local yt-dlp
   (`recipe_rednote_info`, direct stream preferred) and YouTube uses `recipe_youtube_info`

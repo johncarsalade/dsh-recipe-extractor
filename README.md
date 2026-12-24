@@ -40,14 +40,17 @@ flowchart LR
 
 ### Install
 
-Two bundles make up the plugin:
+1. Install this bundle: **Plugins** > **Add plugin** → this directory (or the published
+   repository). The photo-picker dependency is pinned in `package.json`
+   (`@johncarsalade/dsh-plugin-image-tools@0.7.6-ours.4`, fetched from npm — the exact
+   version is pinned because the `-ours.N` suffix is a SemVer prerelease, which npm never
+   tags `latest`), and the bundle's patch mounts its row, so one install provides both
+   plugins.
+2. Add the credential-store keys below and reload.
 
-1. Install this bundle: **Plugins** > **Add plugin** → this directory (or the published repository).
-2. Install the photo-picker dependency from the pinned fork tag:
-   `github:johncarsalade/dsh-plugin-image-tools#v0.7.4-ours.2` via **Plugins** > **Add plugin**.
-3. Add the credential-store keys below and reload.
-
-Both bundles are composed through the profile's `dsh.profile.bundles` list; no row needs to be disabled.
+For local development, the fork's own bundle is composed as well, **before** this bundle
+(distinct entry ids and the composition order keep the two same-name rows from clashing)
+— see AGENTS.md.
 
 ### Requirements
 
@@ -116,7 +119,7 @@ Configuration lives in the profile's `cordis.patch.yml` under the `recipe-extrac
 <details>
 <summary>Maintainer details — click to expand</summary>
 
-The bundle's patch inserts one row, named as the subpath plugin `@johncarsalade/dsh-recipe-extractor/extractor`, which registers the `recipe_*` tools and the `recipe-extractor` skill. The photo picker is `ask_user_choice`, provided by the separately-composed `dsh-plugin-image-tools` bundle.
+The bundle's patch inserts two rows: the subpath plugin `@johncarsalade/dsh-recipe-extractor/extractor`, which registers the `recipe_*` tools and the `recipe-extractor` skill, and `image-tools`, mounted from the pinned npm dependency so the photo picker (`ask_user_choice`) ships with this bundle.
 
 Video pipeline (RedNote + YouTube):
 
