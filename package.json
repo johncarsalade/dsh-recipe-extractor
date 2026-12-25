@@ -35,6 +35,7 @@
     "dsh": "^0.3.0-rc.3"
   },
   "devDependencies": {
-    "git-cliff": "^2.14.2"
+    "git-cliff": "^2.14.2",
+    "semver": "^7.6.3"
   }
 }

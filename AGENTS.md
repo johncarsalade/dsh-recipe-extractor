@@ -118,6 +118,27 @@ The complete tool inventory lives in [`docs/tools.md`](docs/tools.md). Read `doc
    (photos retained) and joshuaweissman tonkatsu (related-recipe column rejected).
 5. Update `README.md` (and this file) in the same change.
 
+## Releases
+
+Tag-driven automation (see `.github/workflows/`):
+
+1. **Prepare (one click):** run the `release-prepare` workflow from the Actions tab with the
+   version to release (e.g. `1.1.0`; a leading `v` is normalized away). It validates the
+   version (strictly newer than the latest tag, not already in `index.json`, clean `main`
+   at HEAD), bumps `package.json` and the lockfile, commits
+   `chore: bump the version to x.y.z`, creates the annotated tag `v<x.y.z>` (bot tagger),
+   and pushes both to `main`.
+2. **Release (automatic):** the tag push triggers the `release` workflow, which upserts the
+   version into `index.json` (pinned to the tag commit), validates it with the official
+   `@deepseek-ai/dsh-plugin-market-index` parser resolved from `engines.dsh`, pushes the
+   index to `main`, generates the release notes with git-cliff (`--latest`, output
+   `release-notes.md`, gitignored), and creates the GitHub release (bot-authored).
+3. **Manual fallback:** bumping and tagging by hand (`git tag -a v1.x.y -m "1.x.y"` then
+   push) triggers the release workflow identically; its `npm ci` fails if the lockfile was
+   not regenerated with the bump.
+4. Both workflows fail loudly and never overwrite: diverged or dirty state, duplicate
+   versions, and existing tags or releases stop before publishing.
+
 ## Work files layout (run-scoped staging)
 
 Every extraction writes into its own run under `<tempDir>/runs/` (`<slug>-<YYYYMMDD-HHMMSS>`,
