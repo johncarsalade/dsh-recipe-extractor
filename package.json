@@ -1,6 +1,6 @@
 {
   "name": "@johncarsalade/dsh-recipe-extractor",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "module",
   "exports": {
     ".": "./index.js",
