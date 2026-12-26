@@ -30,6 +30,18 @@
       ],
       "versions": [
         {
+          "version": "1.0.3",
+          "publishTimestamp": 1798302019,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/johncarsalade/dsh-recipe-extractor",
+            "commit": "24b264418e94f5a99c5c5219c45c0f2e3a405fa6"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.3"
+          }
+        },
+        {
           "version": "1.0.2",
           "publishTimestamp": 1798250532,
           "source": {
