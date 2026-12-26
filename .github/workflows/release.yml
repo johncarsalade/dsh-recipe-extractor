@@ -60,7 +60,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "no version change to commit"
           else
-            git commit -m "chore: bump the version to ${VERSION}"
+            git commit -m "chore(release): bump the version to ${VERSION}"
           fi
           git tag -a "v${VERSION}" -m "${VERSION}"
           git push origin main "refs/tags/v${VERSION}"
@@ -105,7 +105,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "index.json unchanged"
           else
-            git commit -m "chore: index v${{ needs.prepare.outputs.version }} in the plugin market index"
+            git commit -m "chore(release): index v${{ needs.prepare.outputs.version }} in the plugin market index"
             git push origin HEAD:main
           fi
 
