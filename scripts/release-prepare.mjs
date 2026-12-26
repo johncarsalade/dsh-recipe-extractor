@@ -3,7 +3,7 @@
 // written. Usage: node scripts/release-prepare.mjs <version>
 import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { gt, parse } from 'semver'
+import { compare, gt, parse } from 'semver'
 
 const raw = process.argv[2]?.trim() ?? ''
 const run = (cmd, args) => {
@@ -28,11 +28,19 @@ const main = run('git', ['rev-parse', 'origin/main'])
 if (head !== main) throw new Error('HEAD must be the tip of origin/main to release')
 if (run('git', ['status', '--porcelain']) !== '') throw new Error('the working tree must be clean')
 
-// 3. Must be strictly newer than the latest tag.
-const latest = run('git', ['describe', '--tags', '--abbrev=0'])
-const latestClean = latest.replace(/^v/, '')
-if (!gt(version, latestClean)) {
-  throw new Error(`${version} must be strictly newer than the latest tag ${latest}`)
+// 3. Must be strictly newer than the latest tag. The CI checkout uses
+// fetch-depth 0, so the full tag list is available locally; filter it through
+// semver so stray non-semver tags never skew the selection.
+const latest = run('git', ['tag'])
+  .split('\n')
+  .filter(Boolean)
+  .map((name) => name.replace(/^v/, ''))
+  .filter((name) => parse(name) !== null)
+  .sort(compare)
+  .at(-1)
+if (!latest) throw new Error('no semver tags found in the repository')
+if (!gt(version, latest)) {
+  throw new Error(`${version} must be strictly newer than the latest tag v${latest}`)
 }
 
 // 4. The version must not already exist in the market index.
