@@ -21,30 +21,12 @@ body = """
 ## [unreleased]
 {%- endif %}
 
-{% set_global own_commits = [] -%}
-{% set_global upstream_commits = [] -%}
-
-{% for commit in commits -%}
-    {%- if not commit.merge_commit -%}
-        {%- if commit.author.email == "github.r76ya@carsalade.email" -%}
-            {%- set_global own_commits = own_commits | concat(with=commit) -%}
-        {%- else -%}
-            {%- set_global upstream_commits = upstream_commits | concat(with=commit) -%}
-        {%- endif -%}
-    {%- endif -%}
-{%- endfor -%}
-
-{% for entry in own_commits | commit_groups(groups=commit_parsers_groups) -%}
+{% for entry in commits | commit_groups(groups=commit_parsers_groups) -%}
 {%- if not loop.first %}
 {% endif -%}### {{ entry.group | striptags | trim | upper_first }}
 
 {% for commit in entry.commits %}{{ self::print_commit(commit=commit) }}{% endfor -%}
 {%- endfor -%}
-{% if upstream_commits | length > 0 %}
-### 🔄 Upstream Changes
-
-{% for commit in upstream_commits %}{{ self::print_commit(commit=commit) }}{% endfor -%}
-{%- endif -%}
 {% if version %}{% if previous.version %}
 **Full Changelog**: <REPO>/compare/{{ previous.version }}...{{ version }}
 {%- else %}
