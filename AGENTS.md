@@ -120,23 +120,23 @@ The complete tool inventory lives in [`docs/tools.md`](docs/tools.md). Read `doc
 
 ## Releases
 
-Tag-driven automation (see `.github/workflows/`):
+One-click release automation (`.github/workflows/release.yml`, dispatch with the version
+to release, e.g. `1.1.0` — a leading `v` is normalized away):
 
-1. **Prepare (one click):** run the `release-prepare` workflow from the Actions tab with the
-   version to release (e.g. `1.1.0`; a leading `v` is normalized away). It validates the
-   version (strictly newer than the latest tag, not already in `index.json`, clean `main`
-   at HEAD), bumps `package.json` and the lockfile, commits
+1. **prepare job:** validates the version (strictly newer than the latest tag, not already
+   in `index.json`, clean `main` at HEAD), bumps `package.json` and the lockfile, commits
    `chore: bump the version to x.y.z`, creates the annotated tag `v<x.y.z>` (bot tagger),
    and pushes both to `main`.
-2. **Release (automatic):** the tag push triggers the `release` workflow, which upserts the
-   version into `index.json` (pinned to the tag commit), validates it with the official
+2. **release job:** upserts the version into `index.json` pinned to the **tag's target
+   commit** (never HEAD), validates it with the official
    `@deepseek-ai/dsh-plugin-market-index` parser resolved from `engines.dsh`, pushes the
-   index to `main`, generates the release notes with git-cliff (`--latest`, output
-   `release-notes.md`, gitignored), and creates the GitHub release (bot-authored).
-3. **Manual fallback:** bumping and tagging by hand (`git tag -a v1.x.y -m "1.x.y"` then
-   push) triggers the release workflow identically; its `npm ci` fails if the lockfile was
-   not regenerated with the bump.
-4. Both workflows fail loudly and never overwrite: diverged or dirty state, duplicate
+   index to `main`, generates the release notes with git-cliff (`--latest`), and creates
+   the GitHub release (bot-authored).
+3. **The tag is the anchor:** a re-run releases from the exact tagged point — the prepare
+   job reuses an existing tag and skips the bump, and the release job's steps are
+   idempotent. To do a release over after a mistake, delete the tag manually
+   (`git push origin :refs/tags/v<x.y.z>`) and re-run the workflow.
+4. The workflow fails loudly and never overwrites: diverged or dirty state, duplicate
    versions, and existing tags or releases stop before publishing.
 
 ## Work files layout (run-scoped staging)
