@@ -117,6 +117,7 @@ The complete tool inventory lives in [`docs/tools.md`](docs/tools.md). Read `doc
 4. Test against the known regression pages: recipetineats antipasto-chickpea-salad
    (photos retained) and joshuaweissman tonkatsu (related-recipe column rejected).
 5. Update `README.md` (and this file) in the same change.
+6. **Commit message at the end of an implementation phase:** before handing the changes back, provide the user with a ready-to-use commit message that follows the Conventional Commits specification (https://www.conventionalcommits.org/en/v1.0.0/#specification) — a `<type>: <description>` subject per logical change, with body bullets as needed, so each commit captures one logical change.
 
 ## Releases
 
@@ -125,8 +126,8 @@ to release, e.g. `1.1.0` — a leading `v` is normalized away):
 
 1. **prepare job:** validates the version (strictly newer than the latest tag, not already
    in `index.json`, clean `main` at HEAD), bumps `package.json` and the lockfile, commits
-   `chore: bump the version to x.y.z`, creates the annotated tag `v<x.y.z>` (bot tagger),
-   and pushes both to `main`.
+   `chore(release): bump the version to x.y.z`, creates the annotated tag `v<x.y.z>` (bot
+   tagger), and pushes both to `main`.
 2. **release job:** upserts the version into `index.json` pinned to the **tag's target
    commit** (never HEAD), validates it with the official
    `@deepseek-ai/dsh-plugin-market-index` parser resolved from `engines.dsh`, pushes the
