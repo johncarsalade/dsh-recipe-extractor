@@ -32,7 +32,7 @@
   },
   "description": "Extracts recipes from RedNote links, YouTube videos, web pages, or pasted text into Paprika-importable YAML files.",
   "engines": {
-    "dsh": "^0.3.0-rc.3"
+    "dsh": "^0.4.0-rc.1"
   },
   "devDependencies": {
     "git-cliff": "^2.14.2",

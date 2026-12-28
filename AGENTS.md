@@ -81,17 +81,15 @@ The complete tool inventory lives in [`docs/tools.md`](docs/tools.md). Read `doc
   not). Our patch mounts the `image-tools` row, so a single-command install of
   this bundle provides both rows; the row resolves from our bundle's installed dependency.
   Coupling remains by tool name in SKILL.md prose only — our code never imports it.
-  **Dev profile:** our bundle is a link (no `node_modules`), so its `image-tools` row
-  cannot resolve the dependency and stays dormant (a harmless import warning) while the
-  fork bundle's own row (entry id `dsh-plugin-image-tools`) provides the photo picker.
-  Two hard-won composition rules: (1) the entry ids must differ — merging two rows with
-  the same id into one entry kills the entry when either import fails; (2) the fork
-  bundle must be composed **before** this bundle in `dsh.profile.bundles` — both rows
-  import the same module name, and at boot the rows resolve in bundle order, so the fork's
-  row must win the import race and cache the name before our link-based row fails.
-  In production (git/npm install) our row resolves the dependency and registers the same
-  tools, so users install **either** this bundle **or** the fork bundle, never both. To
-  bump the fork: publish a new `-ours.N` to npm, update the pin here, and reload this bundle.
+  **Dev profile (0.4.0-rc.1):** the loader resolves our `image-tools` row's dependency
+  from the profile's `node_modules`, so the fork is installed as a **dependency only** —
+  never composed alongside this bundle, or both rows mount the same module and the
+  duplicate `/dsh-plugin-image-tools` web route kills the entry. (The entry ids stay
+  distinct: our `image-tools` vs the fork's `dsh-plugin-image-tools`.) In production
+  (git/npm install) our row resolves the dependency from the bundle's own tree and
+  registers the same tools, so users install **either** this bundle **or** the fork
+  bundle, never both. To bump the fork: publish a new `-ours.N` to npm, update the pin
+  here, and reload this bundle.
   **Verified end-to-end (2026-12-24, v1.0.1):** a store install of this bundle alone fetches
   the npm sub-dependency, mounts the `image-tools` row, and the fork's *client* module loads
   too — the photo cards render without the fork bundle being composed.
