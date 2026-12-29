@@ -115,7 +115,7 @@ The complete tool inventory lives in [`docs/tools.md`](docs/tools.md). Read `doc
 4. Test against the known regression pages: recipetineats antipasto-chickpea-salad
    (photos retained) and joshuaweissman tonkatsu (related-recipe column rejected).
 5. Update `README.md` (and this file) in the same change.
-6. **Commit message at the end of an implementation phase:** before handing the changes back, provide the user with a ready-to-use commit message that follows the Conventional Commits specification (https://www.conventionalcommits.org/en/v1.0.0/#specification) — a `<type>: <description>` subject per logical change, with body bullets as needed, so each commit captures one logical change.
+6. **Commit message:** when the agent provides a commit message — at the end of an implementation phase, or whenever the user asks for one — it must first review the current uncommitted git changes (`git status` and the actual diffs) and base the message on those changes: a `<type>: <description>` subject per logical change following the Conventional Commits specification (https://www.conventionalcommits.org/en/v1.0.0/#specification), with body bullets as needed, so each commit captures one logical change. The user may not commit right away and may keep implementing, so never rely on memory of what was changed — always inspect the working tree as it is now.
 
 ## Releases
 
