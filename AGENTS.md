@@ -1,7 +1,7 @@
 # AGENTS.md — guidance for AI agents working on this plugin
 
 This is the **recipe-extractor** DeepSeek Harness bundle (`@johncarsalade/dsh-recipe-extractor`).
-It extracts recipes from Xiaohongshu (RedNote) links, web pages, and pasted text, reconciles
+It extracts recipes from Xiaohongshu (RedNote) links, YouTube videos, web pages, and pasted text, reconciles
 them with the main agent, and writes Paprika-importable YAML files.
 
 Keep this file updated whenever a rule, tool, or decision below changes.
@@ -22,52 +22,17 @@ Keep this file updated whenever a rule, tool, or decision below changes.
 
 ## Hard rules (established with the user — do not change without asking)
 
-- **Ground truth: never invent.** Every fact must come from the collected evidence
-  (title, description, SRT, ASR, OCR, page text). Missing values stay missing.
-  Rewording/reorganizing is allowed; adding or changing facts is not.
-- **Source language is preserved** — no translation, no unit conversion. Exceptions:
-  temperatures are normalized to dual units `425°F/220°C` (round to nearest 5; fan-forced
-  values appended in the recipe's language when the recipe mentions them), and non-English
-  recipe names become `Original (English)` (use a provided clean English name; web-search
-  only when none is provided or the provided one is a sentence; never invent).
-- **YAML standard (enforced by `recipe_write_paprika_yaml`):** fixed field order
-  `name → servings → source → source_url → prep_time → cook_time → photo → notes →
-  ingredients → directions`; steps renumbered, restarting per `# Header` section
-  (blank line before every header except the first line of the directions); ingredient
-  group headers end with `:` with a blank line before each section; notes numbered when
-  multiple, plain when single; difficulty/rating/nutritional_info/categories accepted
-  but **never written**; an existing filename asks the user (via the approval
-  service) for permission to replace — denied/unavailable means the tool fails
-  without writing, and `-2`/`-3` suffixes no longer exist; optional `photo:` via
-  `photoPath` (base64, ≤2.5 MB).
-- **Secrets live in the DSH credential store** (`~/.dsh/.credentials.yaml`), never in
-  config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN` (the web flow's `recipe_fetch_web_text` only),
-  `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`, `RECIPE_EXTRACTOR_BROWSER_USE_API_KEY` (optional;
-  dual units soft-skip without it).
-- **Fail fast** — no silent fallbacks. `recipe_fetch_web_text` throws on any Apify error
-  and the skill reports it to the user without improvising alternatives.
-- **RedNote is fully local (yt-dlp), no MCP row**: `recipe_rednote_info` resolves the
-  share link (the redirect's `Location` carries the item id + `xsec_token`), fetches the
-  note via yt-dlp (our only HTTP client that passes RedNote's TLS gate), returns the
-  common evidence, and the page's `__INITIAL_STATE__` is parsed only for the subtitle
-  tracks (`source` → `zh-CN` rule). Video choice: the pre-transcode "direct" stream when
-  present, else the HD transcode. Only share links (`xhslink.cn` / `xhslink.com`) are
-  supported — keep it simple.
-- **Photo card language:** the agent writes the question and option labels in the
-  language of the conversation.
-- **Casing**: recipe titles in title case per the language's native convention (English
-  major-word casing; French-style first word + proper nouns; German nouns; CJK unchanged;
-  dual titles case each side independently, English side always title case). Headers
-  (ingredient groups + `#` step sections) in sentence case with proper nouns and note
-  labels preserved.
-- **Dual units (web only)**: both systems always come from the site itself — never
-  converted by us. The fetched text's ingredient lines are the BASE (primary source);
-  `recipe_browser_dual_units` only supplies the toggled system as the alternate. Pair by
-  name greedily in display order (the base's headers anchor; duplicates disambiguated by
-  order); unmatched rows are discarded; **wholesale gate** — if not nearly all base lines
-  pair, discard all alternates (single-system). Metric base: alternate in parentheses.
-  Imperial base: alternate is the site's metric primary; unpaired lines get computed
-  metric from `recipe_canonicalize_ingredients` (Option A). Failures soft-skip with a reason.
+One-line summaries; the operational detail lives in SKILL.md.
+
+- **Ground truth: never invent** — every fact comes from the collected evidence; rewording is allowed, adding or changing facts is not. (Detail: SKILL.md — Reconciliation, Failure handling.)
+- **Source language and units are preserved** — no translation, no unit conversion; only temperatures are normalized to dual units. (Detail: SKILL.md — Temperature normalization.)
+- **YAML standard** — enforced by `recipe_write_paprika_yaml` (fixed field order, renumbered steps, `:`-terminated group headers, numbered notes, approval-gated overwrite). (Detail: SKILL.md — Reconciliation, Save the YAML.)
+- **Secrets live in the DSH credential store** (`~/.dsh/.credentials.yaml`), never in config or chat: `RECIPE_EXTRACTOR_APIFY_TOKEN` (the web flow's `recipe_fetch_web_text` only), `RECIPE_EXTRACTOR_OPENROUTER_API_KEY`, `RECIPE_EXTRACTOR_BROWSER_USE_API_KEY` (optional; dual units soft-skip without it).
+- **Fail fast** — no silent fallbacks; `recipe_fetch_web_text` throws on any Apify error and the skill reports it without improvising alternatives. (Detail: SKILL.md — Failure handling.)
+- **RedNote is fully local (yt-dlp), no MCP row** — share links only, direct stream preferred. (Detail: SKILL.md — 1a.)
+- **Photo card language** — the agent writes the question and option labels in the language of the conversation. (Detail: SKILL.md — Photo selection.)
+- **Casing** — title case for names, sentence case for headers, per the language's convention. (Detail: SKILL.md — Casing.)
+- **Dual units (web only)** — the fetched text is the base; alternates come only from the site's own toggle. (Detail: SKILL.md — 2. Recipe web page.)
 
 ## Tool inventory
 
@@ -108,15 +73,16 @@ The complete tool inventory lives in [`docs/tools.md`](docs/tools.md). Read `doc
 1. **The GO gate:** never edit files or directories, and never run a command that changes anything, before the user gives an explicit **GO**. Present the plan for review first; the user and the agent go back and forth until the approach is agreed, and only then does the implementation start.
 2. Edit files in the workspace bundle directory (the profile install is a **link**).
 3. `node --check index.js` (and `client.js` if present) before deploying.
-4. Redeploy (0.3.0-rc.1, link install): after editing, reload via
-   `plugin_manager set_plugin` on the `include:recipe-extractor` entry with `enabled: true`
-   (the documented in-place reload), or restart the app — the link picks up the on-disk
-   files. Avoid `remove_bundle` and hand-editing the profile's `package.json` (its pnpm
-   operations rewrite `dsh.profile.bundles` and can drop the bundle from the composition).
+4. **Redeploy (0.4.0-rc.1, link install):** after editing the link's files, reload with
+   `plugin_manager set_plugin` on the `include:recipe-extractor` entry (`enabled: true`).
+   The in-place reload picks up **file edits only** — installing, removing, or swapping
+   bundles and composition-list changes need an app restart. Use `remove_bundle` followed
+   by `install_bundle` to change a bundle's source; avoid hand-editing the profile's
+   `package.json`.
 5. Test against the known regression pages: recipetineats antipasto-chickpea-salad
    (photos retained) and joshuaweissman tonkatsu (related-recipe column rejected).
 6. Update `README.md` (and this file) in the same change.
-7. **Commit message:** when the agent provides a commit message — at the end of an implementation phase, or whenever the user asks for one — it must first review the current uncommitted git changes (`git status` and the actual diffs) and base the message on those changes: a `<type>: <description>` subject per logical change following the Conventional Commits specification (https://www.conventionalcommits.org/en/v1.0.0/#specification), with body bullets as needed, so each commit captures one logical change. The user may not commit right away and may keep implementing, so never rely on memory of what was changed — always inspect the working tree as it is now.
+7. **Commit message:** when the agent provides a commit message — at the end of an implementation phase, or whenever the user asks for one — it must first review the current uncommitted git changes and base the message on those changes: read the actual `git diff` hunks (status and stat alone are not enough), and never infer the change set from memory of previous turns — the user may have committed in between, or kept implementing. Compose a `<type>: <description>` subject per logical change following the Conventional Commits specification (https://www.conventionalcommits.org/en/v1.0.0/#specification), with body bullets as needed, so each commit captures one logical change.
 
 ## Releases
 
@@ -166,15 +132,7 @@ and are never pruned. Old flat files from before this layout stay untouched.
 
 ## Config defaults (plugin row config)
 
-`asrModel` qwen/qwen3-asr-1.7b · `ocrModel` perceptron/perceptron-mk1 ·
-`photoModel` qwen/qwen4-35b-a3b (photo ranking) ·
-`photoParallel` 8 (first-round ranking chunks in parallel waves; latency-routed via `provider.sort: latency`) ·
-`ytDlpPath` yt-dlp ·
-`tempDir` .recipe-extractor · `outputDir` recipes · `cleanupKeep` 3 (runs kept by `recipe_cleanup_runs`) · `photoMaxSize` 1600 ·
-`photoMaxCount` 5 (thumbnail + up to 4 more) · `photoQuality` 3 · `ffmpegPath` ffmpeg · `ffprobePath` ffprobe ·
-`frameScale` 1280 · `sheetScale` 480 · `browserUseBaseUrl` https://api.browser-use.com ·
-`browserUseModel` bu-4.0-mini · `browserUseReasoning` low · `browserUseMaxWaitSec` 240 ·
-`browserUseEnabled` true · `browserUseProxyCountryCode` null (direct; retries once via `us` on failure).
+See [`docs/config.md`](docs/config.md).
 
 ## Backlog (user may revisit)
 

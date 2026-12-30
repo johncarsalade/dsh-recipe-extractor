@@ -58,6 +58,7 @@ For local development, the fork's own bundle is composed as well, **before** thi
 - yt-dlp on the PATH (`brew install yt-dlp`) — RedNote and YouTube metadata and downloads.
 - An Apify account with usage credit — the web-flow's page fetcher is usage-priced per page.
 - An OpenRouter account with credit — ASR is billed per audio second, OCR and photo ranking per token.
+- Plugin settings (models, paths, photo and Browser Use tuning): see [docs/config.md](docs/config.md).
 
 ### Credentials
 
