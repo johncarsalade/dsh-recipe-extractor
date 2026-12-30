@@ -105,17 +105,18 @@ The complete tool inventory lives in [`docs/tools.md`](docs/tools.md). Read `doc
 
 ## Development workflow
 
-1. Edit files in the workspace bundle directory (the profile install is a **link**).
-2. `node --check index.js` (and `client.js` if present) before deploying.
-3. Redeploy (0.3.0-rc.1, link install): after editing, reload via
+1. **The GO gate:** never edit files or directories, and never run a command that changes anything, before the user gives an explicit **GO**. Present the plan for review first; the user and the agent go back and forth until the approach is agreed, and only then does the implementation start.
+2. Edit files in the workspace bundle directory (the profile install is a **link**).
+3. `node --check index.js` (and `client.js` if present) before deploying.
+4. Redeploy (0.3.0-rc.1, link install): after editing, reload via
    `plugin_manager set_plugin` on the `include:recipe-extractor` entry with `enabled: true`
    (the documented in-place reload), or restart the app — the link picks up the on-disk
    files. Avoid `remove_bundle` and hand-editing the profile's `package.json` (its pnpm
    operations rewrite `dsh.profile.bundles` and can drop the bundle from the composition).
-4. Test against the known regression pages: recipetineats antipasto-chickpea-salad
+5. Test against the known regression pages: recipetineats antipasto-chickpea-salad
    (photos retained) and joshuaweissman tonkatsu (related-recipe column rejected).
-5. Update `README.md` (and this file) in the same change.
-6. **Commit message:** when the agent provides a commit message — at the end of an implementation phase, or whenever the user asks for one — it must first review the current uncommitted git changes (`git status` and the actual diffs) and base the message on those changes: a `<type>: <description>` subject per logical change following the Conventional Commits specification (https://www.conventionalcommits.org/en/v1.0.0/#specification), with body bullets as needed, so each commit captures one logical change. The user may not commit right away and may keep implementing, so never rely on memory of what was changed — always inspect the working tree as it is now.
+6. Update `README.md` (and this file) in the same change.
+7. **Commit message:** when the agent provides a commit message — at the end of an implementation phase, or whenever the user asks for one — it must first review the current uncommitted git changes (`git status` and the actual diffs) and base the message on those changes: a `<type>: <description>` subject per logical change following the Conventional Commits specification (https://www.conventionalcommits.org/en/v1.0.0/#specification), with body bullets as needed, so each commit captures one logical change. The user may not commit right away and may keep implementing, so never rely on memory of what was changed — always inspect the working tree as it is now.
 
 ## Releases
 
