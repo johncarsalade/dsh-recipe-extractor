@@ -1811,13 +1811,14 @@ export function apply(ctx, rawConfig = {}) {
         description: 'string',
         thumbnailUrl: 'string',
         videoId: 'string',
+        author: 'string',
         durationSec: 'number',
         language: 'string',
         subtitleTrack: 'string',
         subtitleTrackUrl: 'string',
-      }, ['title', 'videoId']),
+      }, ['title', 'videoId', 'author']),
       render: (_args, value) => textBlock(
-        `${value.title}\nvideoId: ${value.videoId}\nthumbnail: ${value.thumbnailUrl || '(none)'}\nlanguage: ${value.language || '(unknown)'} · subtitle: ${value.subtitleTrack ? `${value.subtitleTrack} → ${value.subtitleTrackUrl}` : 'none'}\n\n${value.description}`,
+        `${value.title}\nvideoId: ${value.videoId}\nauthor: ${value.author}\nthumbnail: ${value.thumbnailUrl || '(none)'}\nlanguage: ${value.language || '(unknown)'} · subtitle: ${value.subtitleTrack ? `${value.subtitleTrack} → ${value.subtitleTrackUrl}` : 'none'}\n\n${value.description}`,
       ),
     },
     timeoutMs: 300000,
@@ -1866,6 +1867,7 @@ export function apply(ctx, rawConfig = {}) {
         description: typeof video.description === 'string' ? video.description : '',
         thumbnailUrl: typeof video.thumbnail === 'string' ? video.thumbnail : '',
         videoId: typeof video.id === 'string' ? video.id : '',
+        author: (typeof video.channel === 'string' && video.channel) || (typeof video.uploader === 'string' && video.uploader) || 'YouTube',
         durationSec: Number(video.duration) || 0,
         language: typeof video.language === 'string' ? video.language : '',
         subtitleTrack,
@@ -1938,15 +1940,16 @@ export function apply(ctx, rawConfig = {}) {
         description: 'string',
         coverImageUrl: 'string',
         videoUrl: 'string',
+        author: 'string',
         videoWidth: 'number',
         videoHeight: 'number',
         videoDurationSec: 'number',
         subtitleTrack: 'string',
         subtitleUrl: 'string',
         runDir: 'string',
-      }, ['title']),
+      }, ['title', 'author']),
       render: (_args, value) => textBlock(
-        `${value.title}\nrun: ${value.runDir}\ncover: ${value.coverImageUrl || '(none)'}\nvideo: ${value.videoUrl} (${value.videoWidth > 0 ? `${value.videoWidth}x${value.videoHeight}` : 'original'})\nsubtitle: ${value.subtitleTrack ? `${value.subtitleTrack} → ${value.subtitleUrl}` : 'none'}\n\n${value.description}`,
+        `${value.title}\nauthor: ${value.author}\nrun: ${value.runDir}\ncover: ${value.coverImageUrl || '(none)'}\nvideo: ${value.videoUrl} (${value.videoWidth > 0 ? `${value.videoWidth}x${value.videoHeight}` : 'original'})\nsubtitle: ${value.subtitleTrack ? `${value.subtitleTrack} → ${value.subtitleUrl}` : 'none'}\n\n${value.description}`,
       ),
     },
     timeoutMs: 420000,
@@ -2005,6 +2008,7 @@ export function apply(ctx, rawConfig = {}) {
       //    yt-dlp (our only client that passes RedNote's TLS gate) and parse them.
       let subtitleTrack = ''
       let subtitleUrl = ''
+      let author = 'RedNote'
       const pageDir = runDir
       try {
         await runYtDlp(['--no-playlist', '--skip-download', '--write-pages', '--no-warnings', canonical], exec, { timeoutMs: 180000, cwd: pageDir })
@@ -2016,6 +2020,9 @@ export function apply(ctx, rawConfig = {}) {
           const state = parseInitialState(page)
           let tracks = null
           const entry = state && state.note && state.note.noteDetailMap ? state.note.noteDetailMap[itemId] : null
+          if (entry && entry.note && entry.note.user && typeof entry.note.user.nickname === 'string' && entry.note.user.nickname) {
+            author = entry.note.user.nickname
+          }
           const video = entry && entry.note ? entry.note.video : null
           if (video && typeof video.mediaV2 === 'string') {
             // mediaV2 is a stringified JSON blob holding the subtitle tracks;
@@ -2038,6 +2045,7 @@ export function apply(ctx, rawConfig = {}) {
         description: typeof meta.description === 'string' ? meta.description : '',
         coverImageUrl,
         videoUrl: String(chosen.url),
+        author,
         videoWidth: Number(chosen.width) || 0,
         videoHeight: Number(chosen.height) || 0,
         videoDurationSec: Number(chosen.duration || (meta && meta.duration)) || 0,

@@ -8,12 +8,14 @@ below. This file is the canonical reference — the README summarizes, this file
   xiaohongshu.com URL with `xsec_token` → `--dump-single-json` (title/desc/full-res cover
   from `thumbnails[0]`/video formats, direct stream preferred) → `--write-pages` for the
   subtitle tracks (`source` → `zh-CN`); the page is saved as `page.dump` in a fresh run
-  directory; returns `{title, description, coverImageUrl, videoUrl, videoWidth/Height/
-  DurationSec, subtitleTrack, subtitleUrl, runDir}`.
+  directory; returns `{title, description, coverImageUrl, videoUrl, author,
+  videoWidth/Height/DurationSec, subtitleTrack, subtitleUrl, runDir}`, where `author` is
+  the note's nickname, falling back to `RedNote`.
 - `recipe_youtube_info` — yt-dlp `--dump-single-json`: title, full description (inline,
-  uncapped), thumbnail, videoId, duration, `language`; subtitle selection inside the tool
-  (manual tracks first, then auto tracks matching the `language` field), returned as
-  `subtitleTrack` (label) + `subtitleTrackUrl`.
+  uncapped), thumbnail, videoId, duration, `language`, and `author` (the
+  channel, falling back to the uploader, falling back to `YouTube`); subtitle selection
+  inside the tool (manual tracks first, then auto tracks matching the `language` field),
+  returned as `subtitleTrack` (label) + `subtitleTrackUrl`.
 - `recipe_subtitle_to_text` — the shared subtitle converter for BOTH video sources:
   url/path → cue-line text (one line per cue, timings stripped, consecutive duplicates
   collapsed), saved as `<workDir or fresh runDir>/<name>.subtitles.txt`; the agent reads the file.

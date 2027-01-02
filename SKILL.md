@@ -84,7 +84,7 @@ Merge every evidence channel into ONE canonical recipe.
 - **Step sections** — organize the steps into sections when the recipe has natural phases (marinade, sauce, assembly…). Analyze whatever sections the source provides: keep the ones that make sense, and merge, split, rename, or drop the ones that don't; add sections when they genuinely help, but only then. Write each section header on its own line as `# Header name` — no number, no colon, single level only. A blank line separates sections, but there is no blank line before a header that is the very first line of the directions.
 - **Notes** — one note per line, without bullets or numbers (the tool turns multiple notes into a numbered list and leaves a single note plain). Tips, substitutes, storage advice from the description, SRT, or OCR text.
 - **Servings, prep/cook time** — infer from text when stated. Never set difficulty, rating, nutritionalInfo, or categories, and do not move that data into other fields (title, notes): the YAML tool deliberately omits these four.
-- **source / source_url** — the note or page URL, and `source: 小红书` (or the site name) for Xiaohongshu.
+- **source / source_url** — `source` is the tool-provided `author` value, used verbatim: the RedNote nickname (or `RedNote`), the YouTube channel (or `YouTube`), or the site name for web pages. `source_url` is the note, video, or page URL.
 - Resolve inconsistencies: when ASR/OCR/SRT disagree on a quantity, pick the most reliable channel and mention the alternative in notes.
 - Do not translate, and do not convert units. Use ASCII digits and consistent spacing.
 
